@@ -7,6 +7,7 @@ import {
   assertLoopbackCdp,
   attachChrome,
   type BrowserConnection,
+  detachCdp,
   discoverRunningChrome,
   launchPersistent,
   scratchDirectory,
@@ -70,17 +71,41 @@ export class BrowserSession {
       this.connection = 'persistent-profile';
     }
     this.page.setDefaultTimeout(12000);
-    await this.beginView().catch(() => undefined);
+    // Headless by default: do NOT start CDP screencast until a human activates view or HITL triggers.
     return this.page;
   }
 
-  /** Stream the headless page into the Utomator window. No second browser is opened. */
+  /** Open an isolated persistent profile directory strictly headless with zero screencast overhead. */
+  async openProfileDirectory(dir: string): Promise<Page> {
+    if (this.page) throw new Error('Browser session is already in use');
+    this.context = await launchPersistent(dir);
+    this.page = this.context.pages()[0] ?? (await this.context.newPage());
+    this.connection = 'persistent-profile';
+    this.page.setDefaultTimeout(12000);
+    return this.page;
+  }
+
+  isViewing(): boolean {
+    return Boolean(this.cdp);
+  }
+
+  /** Stream the headless page into the Utomator window on demand. No second browser is opened. */
   async beginView(): Promise<void> {
     if (!this.page || !this.context || this.cdp) return;
     this.cdp = await this.context.newCDPSession(this.page);
     await startScreencast(this.cdp, {}, (frame) => {
       this.latestFrame = frame.data;
     });
+  }
+
+  /** Stop streaming frames and detach CDP so the same page returns to silent headless mode. */
+  async endView(): Promise<void> {
+    const activeCdp = this.cdp;
+    this.cdp = undefined;
+    this.latestFrame = undefined;
+    if (activeCdp) {
+      await detachCdp(activeCdp);
+    }
   }
 
   frame(): string | undefined {
@@ -133,6 +158,7 @@ export class BrowserSession {
 
   async close(): Promise<void> {
     try {
+      await this.endView().catch(() => undefined);
       if (this.browser) await this.page?.close();
       else await this.context?.close();
     } finally {

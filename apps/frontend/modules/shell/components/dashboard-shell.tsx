@@ -10,7 +10,11 @@ import {
 } from 'react';
 import { LinkedInIcon, TwitterIcon } from '@/components/svgs';
 import { CareerStudio } from '@/modules/career';
-import { type Connector, ConnectorOnboarding } from '@/modules/connections';
+import {
+  BrowserRuntimePanel,
+  type Connector,
+  ConnectorOnboarding,
+} from '@/modules/connections';
 import { CraftsLibrary } from '@/modules/crafts';
 import { LinkedInEditorialStudio } from '@/modules/editorial';
 import {
@@ -740,6 +744,7 @@ export default function DashboardShell({
             setConnectorOpenSignal={setConnectorOpenSignal}
             PlatformIcon={PlatformIcon}
           />
+          {pane === 'workspace' && <BrowserRuntimePanel />}
           {pane === 'history' && (
             <RunHistory
               runs={runs}

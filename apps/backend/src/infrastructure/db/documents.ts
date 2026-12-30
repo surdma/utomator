@@ -49,6 +49,7 @@ const validated = (namespace: string, key: string) => {
       'linkedin-oauth-grants',
       'linkedin-oauth-pending',
       'connector-session-vault',
+      'browser-credential-vault',
       'crafts',
       'craft-migrations',
       'growth-runs',

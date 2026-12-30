@@ -3,11 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev --turbopack",
+    "dev": "next dev --turbopack --hostname 127.0.0.1",
     "build": "next build",
     "start": "next start",
     "typecheck": "next typegen && tsc --noEmit",
     "lint": "biome check .",
+    "lint:fix": "biome check --write .",
     "biome:check": "biome check .",
     "biome:fix": "biome check --write .",
     "biome:unsafe-fix": "biome check --write --unsafe .",
@@ -16,7 +17,8 @@
     "test:unit": "vitest run --config vitest.unit.config.ts",
     "test:feature": "vitest run --config vitest.feature.config.ts",
     "test:browser": "playwright test",
-    "test:ui": "playwright test tests/frontend-quality.test.ts"
+    "test:ui": "playwright test tests/frontend-quality.test.ts",
+    "clean": "node -e \"require('node:fs').rmSync('.next', { recursive: true, force: true })\""
   },
   "dependencies": {
     "@react-pdf/renderer": "4.9.0",

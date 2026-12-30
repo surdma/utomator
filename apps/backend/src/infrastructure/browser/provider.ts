@@ -34,6 +34,16 @@ export type LaunchOptions = {
  * a persistent operator profile lives across runs, a scratch profile is
  * disposable (see `openScratch`).
  */
+export const LEAN_CHROMIUM_ARGS = [
+  '--disable-gpu',
+  '--disable-dev-shm-usage',
+  '--disable-background-networking',
+  '--disable-default-apps',
+  '--disable-extensions',
+  '--no-first-run',
+  '--disk-cache-size=33554432',
+] as const;
+
 export async function launchPersistent(
   dir: string,
   options: LaunchOptions = {},
@@ -42,6 +52,7 @@ export async function launchPersistent(
   return chromium.launchPersistentContext(dir, {
     // Servers have no display. Playwright Chromium stays headless; do not open a window.
     headless: true,
+    args: [...LEAN_CHROMIUM_ARGS],
     viewport: options.viewport ?? { ...DEFAULT_VIEWPORT },
     acceptDownloads: false,
     ...(options.userAgent ? { userAgent: options.userAgent } : {}),
@@ -165,6 +176,17 @@ export async function startScreencast(
     maxWidth: options.maxWidth ?? 1280,
     maxHeight: options.maxHeight ?? 800,
   } as never);
+}
+
+/** Stop CDP screencast frame encoding so headless sessions incur zero streaming overhead. */
+export async function stopScreencast(cdp: CDPSession): Promise<void> {
+  await cdp.send('Page.stopScreencast' as never).catch(() => undefined);
+}
+
+/** Stop screencast and detach the CDP session cleanly. */
+export async function detachCdp(cdp: CDPSession): Promise<void> {
+  await stopScreencast(cdp);
+  await cdp.detach().catch(() => undefined);
 }
 
 /**

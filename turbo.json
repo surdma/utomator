@@ -1,25 +1,56 @@
 {
   "$schema": "https://turbo.build/schema.json",
-  "pipeline": {
-  },
+  "globalDependencies": ["tsconfig.json"],
+  "globalPassThroughEnv": ["CI", "NODE_ENV", "FORCE_COLOR", "NO_COLOR"],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "outputs": [".next/**", "dist/**"],
-      "cache": true
+      "inputs": ["$TURBO_DEFAULT$", ".env*"],
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**"]
     },
     "dev": {
+      "cache": false,
+      "persistent": true
+    },
+    "start": {
+      "dependsOn": ["build"],
       "cache": false,
       "persistent": true
     },
     "lint": {
       "outputs": []
     },
+    "lint:fix": {
+      "cache": false
+    },
     "typecheck": {
+      "dependsOn": ["^build"],
       "outputs": []
     },
     "test": {
       "outputs": []
+    },
+    "test:unit": {
+      "outputs": []
+    },
+    "test:feature": {
+      "outputs": []
+    },
+    "test:hosted": {
+      "cache": false
+    },
+    "test:integration": {
+      "dependsOn": ["^build"],
+      "cache": false
+    },
+    "test:ui": {
+      "cache": false
+    },
+    "test:browser": {
+      "cache": false
+    },
+    "db:ensure": {
+      "cache": false
     },
     "db:push": {
       "cache": false

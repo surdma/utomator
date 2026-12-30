@@ -1,0 +1,42 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "outputs": [".next/**", "!.next/cache/**"],
+      "env": ["UTOMATOR_PORT", "LINKEDIN_REDIRECT_URI", "NEXT_PUBLIC_*"]
+    },
+    "dev": {
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": [
+        "PORT",
+        "UTOMATOR_PORT",
+        "LINKEDIN_REDIRECT_URI",
+        "NEXT_PUBLIC_*"
+      ]
+    },
+    "start": {
+      "dependsOn": ["build"],
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": [
+        "PORT",
+        "UTOMATOR_PORT",
+        "LINKEDIN_REDIRECT_URI",
+        "NEXT_PUBLIC_*"
+      ]
+    },
+    "typecheck": {
+      "outputs": [".next/types/**", "*.tsbuildinfo"]
+    },
+    "test:ui": {
+      "cache": false,
+      "passThroughEnv": ["PLAYWRIGHT_BASE_URL", "UTOMATOR_PORT", "HEADLESS"]
+    },
+    "test:browser": {
+      "cache": false,
+      "passThroughEnv": ["PLAYWRIGHT_BASE_URL", "UTOMATOR_PORT", "HEADLESS"]
+    }
+  }
+}

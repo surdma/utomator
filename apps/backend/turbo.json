@@ -1,0 +1,125 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "outputs": ["dist/**"]
+    },
+    "dev": {
+      "dependsOn": ["db:ensure"],
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": [
+        "PORT",
+        "UTOMATOR_PORT",
+        "HEADLESS",
+        "DATABASE_URL",
+        "DB_FILE_NAME",
+        "CHROME_CDP_URL",
+        "UTOMATOR_*",
+        "LINKEDIN_*"
+      ]
+    },
+    "start": {
+      "dependsOn": ["build", "db:ensure"],
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": [
+        "PORT",
+        "UTOMATOR_PORT",
+        "HEADLESS",
+        "DATABASE_URL",
+        "DB_FILE_NAME",
+        "CHROME_CDP_URL",
+        "UTOMATOR_*",
+        "LINKEDIN_*"
+      ]
+    },
+    "db:ensure": {
+      "cache": false,
+      "passThroughEnv": ["DATABASE_URL", "DB_FILE_NAME"]
+    },
+    "db:push": {
+      "cache": false,
+      "passThroughEnv": ["DATABASE_URL", "DB_FILE_NAME"]
+    },
+    "db:generate": {
+      "cache": false,
+      "passThroughEnv": ["DATABASE_URL", "DB_FILE_NAME"]
+    },
+    "db:migrate": {
+      "cache": false,
+      "passThroughEnv": ["DATABASE_URL", "DB_FILE_NAME"]
+    },
+    "db:check": {
+      "cache": false,
+      "passThroughEnv": ["DATABASE_URL", "DB_FILE_NAME"]
+    },
+    "db:studio": {
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": ["DATABASE_URL", "DB_FILE_NAME"]
+    },
+    "test": {
+      "outputs": [],
+      "passThroughEnv": [
+        "PORT",
+        "UTOMATOR_PORT",
+        "HEADLESS",
+        "DATABASE_URL",
+        "DB_FILE_NAME",
+        "UTOMATOR_*",
+        "LINKEDIN_*"
+      ]
+    },
+    "test:unit": {
+      "outputs": [],
+      "passThroughEnv": [
+        "PORT",
+        "UTOMATOR_PORT",
+        "HEADLESS",
+        "DATABASE_URL",
+        "DB_FILE_NAME",
+        "UTOMATOR_*",
+        "LINKEDIN_*"
+      ]
+    },
+    "test:feature": {
+      "outputs": [],
+      "passThroughEnv": [
+        "PORT",
+        "UTOMATOR_PORT",
+        "HEADLESS",
+        "DATABASE_URL",
+        "DB_FILE_NAME",
+        "UTOMATOR_*",
+        "LINKEDIN_*"
+      ]
+    },
+    "test:hosted": {
+      "cache": false,
+      "passThroughEnv": [
+        "PORT",
+        "UTOMATOR_PORT",
+        "HEADLESS",
+        "DATABASE_URL",
+        "DB_FILE_NAME",
+        "UTOMATOR_*",
+        "LINKEDIN_*"
+      ]
+    },
+    "test:integration": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "passThroughEnv": [
+        "PORT",
+        "UTOMATOR_PORT",
+        "HEADLESS",
+        "DATABASE_URL",
+        "DB_FILE_NAME",
+        "UTOMATOR_*",
+        "LINKEDIN_*"
+      ]
+    }
+  }
+}

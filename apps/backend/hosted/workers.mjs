@@ -42,7 +42,7 @@ async function terminate(child) {
 
 export class TenantWorkerManager {
   constructor({root,entry=resolve(import.meta.dirname,'../dist/server.js'),
-    maxWorkers=20,timeoutMs=20000}={}) {
+    maxWorkers=20,timeoutMs=20000,idleTtlMs=5*60*1000}={}) {
     if (!isAbsolute(root || '')) throw Error('Hosted tenant storage root must be absolute');
     if (!Number.isSafeInteger(maxWorkers) || maxWorkers < 1 || maxWorkers > 100)
       throw Error('Invalid tenant worker limit');
@@ -50,17 +50,49 @@ export class TenantWorkerManager {
     this.entry=entry;
     this.maxWorkers=maxWorkers;
     this.timeoutMs=timeoutMs;
+    this.idleTtlMs=idleTtlMs;
     this.workers=new Map();
     this.pending=new Map();
     this.closing=false;
+  }
+  touch(ownerId) {
+    const owner=checkedOwnerId(ownerId);
+    const worker=this.workers.get(owner);
+    if(worker) worker.lastUsedAt=Date.now();
+  }
+  async reapIdle(now=Date.now()) {
+    const cutoff=now-this.idleTtlMs;
+    const stale=[];
+    for(const [owner,worker] of this.workers.entries()){
+      if((worker.lastUsedAt ?? 0) <= cutoff) stale.push(owner);
+    }
+    await Promise.all(stale.map(owner=>this.stop(owner)));
+    return stale;
   }
   async start(ownerId) {
     if (this.closing) throw Error('Hosted worker manager is shutting down');
     const owner=checkedOwnerId(ownerId);
      const present=this.workers.get(owner);
-    if (present && present.child.exitCode===null && present.child.signalCode===null) return present;
+    if (present && present.child.exitCode===null && present.child.signalCode===null) {
+      present.lastUsedAt=Date.now();
+      return present;
+    }
     if (present) this.workers.delete(owner);
     if (this.pending.has(owner)) return this.pending.get(owner);
+    if (this.workers.size+this.pending.size >= this.maxWorkers) {
+      await this.reapIdle();
+    }
+    if (this.workers.size+this.pending.size >= this.maxWorkers && this.workers.size > 0) {
+      let oldestOwner=null;
+      let oldestTime=Infinity;
+      for(const [k,w] of this.workers.entries()){
+        const ts=w.lastUsedAt ?? 0;
+        if(ts < oldestTime){ oldestTime=ts; oldestOwner=k; }
+      }
+      if(oldestOwner && Date.now()-oldestTime >= this.idleTtlMs) {
+        await this.stop(oldestOwner);
+      }
+    }
     if (this.workers.size+this.pending.size >= this.maxWorkers)
       throw Error('Hosted worker capacity reached');
     const operation=this.launch(owner).finally(()=>this.pending.delete(owner));
@@ -114,7 +146,7 @@ export class TenantWorkerManager {
             headers:{'x-utomator-worker-token':secret},signal:AbortSignal.timeout(500),
           });
           if(response.ok){
-            const worker={port,target,child,owner,secret};
+            const worker={port,target,child,owner,secret,lastUsedAt:Date.now()};
             if(this.closing)throw Error('Worker manager is shutting down');
             this.workers.set(owner,worker);
             child.once('exit',()=>{

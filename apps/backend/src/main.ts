@@ -3,6 +3,8 @@ import { resolve } from 'node:path';
 import Fastify from 'fastify';
 import { AuthBlockedError } from './domain/errors.js';
 import { isOwnedBy } from './domain/ownership.js';
+import { CredentialVault } from './infrastructure/browser/credential-vault.js';
+import { BrowserProfilePool } from './infrastructure/browser/profile-pool.js';
 import { ConnectorService } from './infrastructure/connect/service.js';
 import { CraftLibrary } from './infrastructure/crafts/library.js';
 import {
@@ -28,6 +30,7 @@ import { VisualReviewStore } from './infrastructure/runs/visual-review.js';
 import { StepDefinitionStore } from './infrastructure/workflows/step-definitions.js';
 import { WorkflowRegistry } from './infrastructure/workflows/workflow-registry.js';
 import { WorkflowPlanStore } from './infrastructure/workflows/workflow-store.js';
+import { registerBrowserRuntimeRoutes } from './interface/http/browser-runtime.js';
 import { registerConnectorRoutes } from './interface/http/connect.js';
 import { registerCraftRoutes } from './interface/http/crafts.js';
 import { registerEditorialRoutes } from './interface/http/editorial.js';
@@ -128,7 +131,18 @@ export function buildApp(options: { socialWorkspaceRoot?: string; linkedInFetch?
     craftLibrary.setDocuments(database);
     await craftLibrary.initialize();
   });
+  const credentialVault = new CredentialVault({
+    ownerId,
+    getDocuments: () => database,
+  });
+  const browserPool = new BrowserProfilePool({
+    ownerId,
+    vault: credentialVault,
+  });
+  browserPool.startReaper();
+
   app.addHook('onClose', async () => {
+    await browserPool.closeAll();
     await database?.close();
   });
 
@@ -197,6 +211,7 @@ export function buildApp(options: { socialWorkspaceRoot?: string; linkedInFetch?
     resolveVisualReview: async (reviewId) => (await visual.yamlFor(reviewId)) !== null,
   });
 
+  registerBrowserRuntimeRoutes(app, browserPool, credentialVault);
   registerConnectorRoutes(app, connectors);
   registerEditorialRoutes(app, linkedInPublisher, linkedInEditorial, linkedInResearch);
   registerIntelligenceRoutes(app, activityMemory);

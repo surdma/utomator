@@ -83,8 +83,37 @@ function matorPermitted(path: string, method: string): boolean {
   return false;
 }
 
+function browserRuntimePermitted(path: string, method: string): boolean {
+  const key = '[a-zA-Z0-9][a-zA-Z0-9._:-]{0,79}';
+  const handle = '[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}';
+  if (method === 'GET') {
+    if (path === 'browser/pool' || path === 'browser/vault') return true;
+    if (new RegExp(`^browser/profiles/${key}/frame$`).test(path)) return true;
+  }
+  if (method === 'POST') {
+    if (path === 'browser/vault') return true;
+    if (
+      new RegExp(
+        `^browser/profiles/${key}/(acquire|activate|control|headless|hibernate|navigate|input)$`,
+      ).test(path)
+    )
+      return true;
+    if (
+      new RegExp(`^browser/profiles/${key}/hitl/(trigger|resolve)$`).test(path)
+    )
+      return true;
+    if (new RegExp(`^browser/profiles/${key}/form/submit$`).test(path))
+      return true;
+  }
+  if (method === 'DELETE') {
+    if (new RegExp(`^browser/vault/${handle}$`).test(path)) return true;
+  }
+  return false;
+}
+
 function permitted(path: string, method: string): boolean {
   if (matorPermitted(path, method)) return true;
+  if (browserRuntimePermitted(path, method)) return true;
   const growthRun = /^growth\/workflows\/profile\/runs\/[0-9a-fA-F-]{36}$/;
   if (
     method === 'GET' &&
@@ -276,6 +305,17 @@ async function forward(req: NextRequest, params: Promise<{ path: string[] }>) {
     path.some(
       (part, index) =>
         !/^[a-zA-Z0-9-]+$/.test(part) &&
+        !(
+          path[0] === 'browser' &&
+          ((index === 2 &&
+            path[1] === 'profiles' &&
+            /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,79}$/.test(part) &&
+            !part.includes('..')) ||
+            (index === 2 &&
+              path[1] === 'vault' &&
+              /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(part) &&
+              !part.includes('..')))
+        ) &&
         !(
           index === 3 &&
           path[0] === 'runs' &&
