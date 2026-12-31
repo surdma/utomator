@@ -1,9 +1,9 @@
 'use client';
 
-import { ExternalLink, History, RotateCcw, UserRound } from 'lucide-react';
+import { ExternalLink, History, LogOut, RotateCcw, UserRound } from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { AppMark } from '@/components/logo';
 import { Popover } from '@/components/ui/popover';
 import { portraitSrc } from '@/modules/settings';
@@ -18,6 +18,9 @@ type Props = {
   onRefresh: () => void;
   onOpenHistory: () => void;
   onOpenAccount: () => void;
+  centerSlot?: ReactNode;
+  authUser?: { name: string; email: string; image?: string | null } | null;
+  onSignOut?: () => void;
 };
 
 const statusText: Record<Props['available'], string> = {
@@ -31,6 +34,9 @@ export default function DashboardHeader({
   onRefresh,
   onOpenHistory,
   onOpenAccount,
+  centerSlot,
+  authUser,
+  onSignOut,
 }: Props) {
   const [accountOpen, setAccountOpen] = useState(false);
   const [profile, setProfile] = useState<AccountSummary | null>(null);
@@ -49,9 +55,11 @@ export default function DashboardHeader({
     };
   }, []);
 
-  const displayName = profile?.displayName?.trim() || 'Account';
+  const displayName =
+    authUser?.name?.trim() || profile?.displayName?.trim() || 'Account';
+  const subtitle = authUser?.email?.trim() || 'Workspace studio';
   const initial = displayName.charAt(0).toUpperCase();
-  const avatar = portraitSrc(profile?.avatarUrl);
+  const avatar = authUser?.image || portraitSrc(profile?.avatarUrl);
 
   const closeAnd = (action: () => void) => {
     setAccountOpen(false);
@@ -72,10 +80,12 @@ export default function DashboardHeader({
               <span className="font-medium text-slate-400">/ Studio</span>
             </p>
             <p className="text-[11px] text-slate-500">
-              Local automation, evidence first
+              Autonomous browser studio
             </p>
           </div>
         </div>
+
+        {centerSlot && <div className="flex items-center">{centerSlot}</div>}
 
         <div className="flex items-center gap-1.5">
           {/* Engine status reduced to a dot; the text stays for screen
@@ -148,7 +158,7 @@ export default function DashboardHeader({
                   <p className="truncate text-sm font-semibold text-[#111a25]">
                     {displayName}
                   </p>
-                  <p className="text-xs text-slate-500">Local studio</p>
+                  <p className="truncate text-xs text-slate-500">{subtitle}</p>
                 </div>
               </div>
               <div className="mb-1 border-t border-slate-100 pt-1.5">
@@ -178,6 +188,16 @@ export default function DashboardHeader({
                   <UserRound className="size-4 shrink-0" aria-hidden="true" />
                   Account
                 </button>
+                {onSignOut && (
+                  <button
+                    type="button"
+                    className={menuItem}
+                    onClick={() => closeAnd(onSignOut)}
+                  >
+                    <LogOut className="size-4 shrink-0" aria-hidden="true" />
+                    Sign out
+                  </button>
+                )}
                 <Link
                   href="/"
                   className={menuItem}

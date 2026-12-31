@@ -61,7 +61,7 @@ export default function Home() {
                     UTOMATOR
                   </span>
                   <span className="rounded-full border border-teal-300/30 px-3 py-1 text-xs text-teal-200">
-                    Local first
+                    Human control
                   </span>
                 </div>
                 <div className="space-y-3">

@@ -27,7 +27,7 @@ export const providerMeta: Record<ProviderKey, ProviderMeta> = {
     icon: LinkedInIcon,
     tile: 'bg-[#0a66c2]/10 text-[#0a66c2]',
     blurb:
-      'Browser-session connector. Sign in inside the isolated Chrome window; MFA stays in that window.',
+      'Sign in directly with LinkedIn to manage posts, profile updates, and outreach.',
   },
   x: {
     key: 'x',
@@ -35,7 +35,7 @@ export const providerMeta: Record<ProviderKey, ProviderMeta> = {
     icon: XIcon,
     tile: 'bg-slate-950/5 text-slate-950',
     blurb:
-      'Browser-session connector. Sign in directly with X; passwords are never collected.',
+      'Sign in directly with X to publish posts, threads, and daily engagement.',
   },
   instagram: {
     key: 'instagram',
@@ -43,7 +43,7 @@ export const providerMeta: Record<ProviderKey, ProviderMeta> = {
     icon: InstagramIcon,
     tile: 'bg-pink-500/10 text-pink-600',
     blurb:
-      'Official API connector is required. Browser login is not offered for this network yet.',
+      'Sign in directly with Instagram to manage content publishing and creator workflows.',
   },
   github: {
     key: 'github',

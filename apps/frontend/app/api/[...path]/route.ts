@@ -6,6 +6,14 @@ export const dynamic = 'force-dynamic';
 function allowedHost(request: NextRequest) {
   const host = request.headers.get('host') || '';
   if (/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host)) return true;
+  const publicOrigin = process.env.UTOMATOR_PUBLIC_ORIGIN?.trim();
+  if (publicOrigin) {
+    try {
+      if (new URL(publicOrigin).host === host) return true;
+    } catch {
+      /* ignore invalid public origin */
+    }
+  }
   // Only the single-use OAuth callback may arrive through a configured HTTPS reverse proxy.
   if (new URL(request.url).pathname !== '/api/linkedin/oauth/callback')
     return false;
@@ -87,15 +95,23 @@ function browserRuntimePermitted(path: string, method: string): boolean {
   const key = '[a-zA-Z0-9][a-zA-Z0-9._:-]{0,79}';
   const handle = '[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}';
   if (method === 'GET') {
-    if (path === 'browser/pool' || path === 'browser/vault') return true;
-    if (new RegExp(`^browser/profiles/${key}/frame$`).test(path)) return true;
+    if (path === 'browser/pool' || path === 'browser/queue' || path === 'browser/vault') return true;
+    if (new RegExp(`^browser/profiles/${key}/(frame|stream|video|activity)$`).test(path)) return true;
   }
   if (method === 'POST') {
     if (path === 'browser/vault') return true;
     if (
       new RegExp(
-        `^browser/profiles/${key}/(acquire|activate|control|headless|hibernate|navigate|input)$`,
+        `^browser/profiles/${key}/(acquire|activate|control|headless|hibernate|navigate|input|viewport)$`,
       ).test(path)
+    )
+      return true;
+    if (
+      new RegExp(`^browser/profiles/${key}/google/(open|confirm|skip)$`).test(path)
+    )
+      return true;
+    if (
+      new RegExp(`^browser/profiles/${key}/platform/(linkedin|x|instagram)/(open|confirm|logout)$`).test(path)
     )
       return true;
     if (
@@ -279,6 +295,9 @@ async function forward(req: NextRequest, params: Promise<{ path: string[] }>) {
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
     const origin = req.headers.get('origin');
     const host = req.headers.get('host');
+    const allowHttpsOrigin =
+      Boolean(process.env.UTOMATOR_PUBLIC_ORIGIN?.trim().startsWith('https:')) ||
+      req.headers.get('x-forwarded-proto') === 'https';
     // Next can normalize request.url to localhost behind its router. Compare
     // browser Origin against the actual incoming Host instead.
     if (
@@ -287,7 +306,9 @@ async function forward(req: NextRequest, params: Promise<{ path: string[] }>) {
       (() => {
         try {
           const value = new URL(origin);
-          return value.protocol !== 'http:' || value.host !== host;
+          const validProtocol =
+            value.protocol === 'http:' || (allowHttpsOrigin && value.protocol === 'https:');
+          return !validProtocol || value.host !== host;
         } catch {
           return true;
         }
@@ -345,6 +366,9 @@ async function forward(req: NextRequest, params: Promise<{ path: string[] }>) {
       { status: 503 },
     );
   }
+  const backendBase =
+    process.env.UTOMATOR_BACKEND_URL?.trim().replace(/\/+$/, '') ||
+    `http://127.0.0.1:${port}`;
   try {
     const incomingBody = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)
       ? await req.text()
@@ -372,7 +396,7 @@ async function forward(req: NextRequest, params: Promise<{ path: string[] }>) {
     if (body && new TextEncoder().encode(body).byteLength > maxBytes)
       return Response.json({ error: 'Request too large' }, { status: 413 });
     const upstream = await fetch(
-      `http://127.0.0.1:${port}/${target}${new URL(req.url).search}`,
+      `${backendBase}/${target}${new URL(req.url).search}`,
       {
         method: req.method,
         // Craft cloning can legitimately send an empty POST. Fastify rejects empty JSON bodies.
@@ -399,7 +423,7 @@ async function forward(req: NextRequest, params: Promise<{ path: string[] }>) {
       'cache-control': 'no-store, no-transform',
       'x-content-type-options': 'nosniff',
     });
-    if (target.startsWith('events/')) {
+    if (target.startsWith('events/') || target.endsWith('/stream') || target.endsWith('/video')) {
       headers.set('x-accel-buffering', 'no');
     }
     if (/^runs\/[0-9a-fA-F-]{36}\/logs$/.test(target)) {

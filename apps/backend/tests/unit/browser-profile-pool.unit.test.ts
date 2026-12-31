@@ -13,6 +13,10 @@ import {
   BrowserProfilePool,
   type ManagedBrowserHandle,
 } from '../../src/infrastructure/browser/profile-pool.js';
+import {
+  choosePlatformInitialUrl,
+  shouldRedirectLoginTab,
+} from '../../src/infrastructure/browser/session.js';
 
 function createFakeHandle(profileKey: string): ManagedBrowserHandle & {
   screencastStarts: number;
@@ -374,5 +378,228 @@ describe('BrowserProfilePool', () => {
     expect(handles.get('active-viewer')?.closed).toBe(false);
 
     await pool.closeAll();
+  });
+
+  test('openPlatform opens persistent social tab, subscribes live frames, and tracks activity', async () => {
+    const listeners = new Set<(frame: string) => void>();
+    let activePlatform = 'general';
+    const activity: Array<{ platform: string; url: string; title: string; at: string }> = [];
+    const pool = new BrowserProfilePool({
+      maxActiveProfiles: 4,
+      launchProfile: async (profileKey) => {
+        const base = createFakeHandle(profileKey);
+        return {
+          ...base,
+          async openPlatformTab(platform: 'linkedin' | 'x' | 'instagram') {
+            activePlatform = platform;
+            activity.push({
+              platform,
+              url: `https://${platform}.com/login`,
+              title: `${platform} Login`,
+              at: '2026-12-30T09:00:00.000Z',
+            });
+            for (const fn of listeners) fn(`live-${platform}-frame`);
+          },
+          getActivePlatform: () => activePlatform,
+          subscribeFrames: (fn: (frame: string) => void) => {
+            listeners.add(fn);
+            return () => listeners.delete(fn);
+          },
+          detectAuthenticatedPlatforms: async () => ['linkedin'],
+          getRecentActivity: () => activity,
+        };
+      },
+    });
+
+    const received: string[] = [];
+    await pool.openPlatform('user-social', 'instagram', { interactive: true });
+    const unsub = pool.subscribeFrames('user-social', (f) => received.push(f));
+    await pool.openPlatform('user-social', 'linkedin', { interactive: true });
+    unsub();
+
+    expect(received).toEqual(['live-linkedin-frame']);
+    const act = await pool.getActivity('user-social');
+    expect(act.activePlatform).toBe('linkedin');
+    expect(act.detectedPlatforms).toEqual(['linkedin']);
+    expect(act.activity).toHaveLength(2);
+
+    const confirm = await pool.confirmPlatformLogin('user-social', 'linkedin');
+    expect(confirm.ok).toBe(true);
+    expect(confirm.detectedAuthenticated).toContain('linkedin');
+
+    // Unauthenticated platform confirmation MUST be rejected
+    await expect(pool.confirmPlatformLogin('user-social', 'instagram')).rejects.toThrow(
+      /finish signing in to Instagram/i,
+    );
+
+    await pool.closeAll();
+  });
+
+  test('confirmGoogleBrowserLogin requires real Google cookies and logoutPlatform isolates cleanup', async () => {
+    let googleSignedIn = false;
+    const loggedOut: string[] = [];
+    const pool = new BrowserProfilePool({
+      maxActiveProfiles: 4,
+      launchProfile: async (profileKey) => {
+        const base = createFakeHandle(profileKey);
+        return {
+          ...base,
+          openGoogleTab: async () => {},
+          detectGoogleBrowserSignedIn: async () => googleSignedIn,
+          detectAuthenticatedPlatforms: async () =>
+            loggedOut.includes('linkedin') ? ['x'] : ['linkedin', 'x'],
+          logoutPlatform: async (p) => {
+            loggedOut.push(p);
+          },
+        };
+      },
+    });
+
+    await pool.openGoogleLogin('user-google', { emailHint: 'alex@gmail.com' });
+    await expect(pool.confirmGoogleBrowserLogin('user-google')).rejects.toThrow(
+      /finish signing in to your Google account/i,
+    );
+
+    googleSignedIn = true;
+    const ok = await pool.confirmGoogleBrowserLogin('user-google');
+    expect(ok).toEqual({ ok: true, googleBrowserSignedIn: true });
+
+    await pool.logoutPlatform('user-google', 'linkedin');
+    expect(loggedOut).toEqual(['linkedin']);
+    const act = await pool.getActivity('user-google');
+    expect(act.detectedPlatforms).toEqual(['x']);
+    expect(act.googleBrowserSignedIn).toBe(true);
+
+    await pool.closeAll();
+  });
+
+  test('subscribeFrames registered before acquire still receives frames once launched', async () => {
+    const listeners = new Set<(frame: string) => void>();
+    const pool = new BrowserProfilePool({
+      maxActiveProfiles: 4,
+      launchProfile: async (profileKey) => {
+        const base = createFakeHandle(profileKey);
+        return {
+          ...base,
+          subscribeFrames: (fn: (frame: string) => void) => {
+            listeners.add(fn);
+            return () => listeners.delete(fn);
+          },
+          async beginView() {
+            await base.beginView();
+            for (const fn of listeners) fn('early-frame-1');
+          },
+        };
+      },
+    });
+
+    const received: string[] = [];
+    const unsub = pool.subscribeFrames('cold-early-sub', (f) => received.push(f));
+    await pool.acquire('cold-early-sub');
+    await pool.attachViewer('cold-early-sub');
+    for (const fn of listeners) fn('early-frame-2');
+    unsub();
+    for (const fn of listeners) fn('after-unsub');
+
+    expect(received).toEqual(['early-frame-1', 'early-frame-2']);
+    await pool.closeAll();
+  });
+
+  test('skipGoogleBrowserLogin records deferred=true without falsely marking signedIn=true', async () => {
+    const store = new Map<string, { value: Record<string, unknown>; version: number }>();
+    const fakeDocs = {
+      async get(collection: string, key: string) {
+        return store.get(`${collection}:${key}`) ?? null;
+      },
+      async put(collection: string, key: string, value: Record<string, unknown>, version: number) {
+        store.set(`${collection}:${key}`, { value, version: version + 1 });
+        return { collection, key, value, version: version + 1 };
+      },
+    };
+    const pool = new BrowserProfilePool({
+      maxActiveProfiles: 4,
+      getDocuments: () => fakeDocs as never,
+      launchProfile: async (profileKey) => createFakeHandle(profileKey),
+    });
+
+    const result = await pool.skipGoogleBrowserLogin('user-defer', 'u-123');
+    expect(result).toEqual({ ok: true, deferred: true });
+    expect(store.get('google-browser-profiles:u-123')?.value).toMatchObject({
+      signedIn: false,
+      deferred: true,
+      profileKey: 'user-defer',
+    });
+
+    await pool.closeAll();
+  });
+
+  test('confirmPlatformLogin discovers identity and triggers connector sync hooks', async () => {
+    const connected: Array<{ platform: string; profileKey: string; identity: unknown }> = [];
+    const disconnected: Array<{ platform: string; profileKey: string }> = [];
+    const pool = new BrowserProfilePool({
+      maxActiveProfiles: 4,
+      onPlatformConnected: async (info) => {
+        connected.push(info);
+      },
+      onPlatformDisconnected: async (info) => {
+        disconnected.push(info);
+      },
+      launchProfile: async (profileKey) => {
+        const base = createFakeHandle(profileKey);
+        return {
+          ...base,
+          openPlatformTab: async () => {},
+          detectAuthenticatedPlatforms: async () => ['instagram'],
+          discoverPlatformIdentity: async (platform) => ({
+            handle: `${platform}_creator`,
+            label: 'Creator Name',
+            profileUrl: `https://www.instagram.com/${platform}_creator/`,
+          }),
+          logoutPlatform: async () => {},
+        };
+      },
+    });
+
+    await pool.openPlatform('acct-creator', 'instagram', { interactive: true });
+    const confirmed = await pool.confirmPlatformLogin('acct-creator', 'instagram', 'user-1');
+    expect(confirmed.ok).toBe(true);
+    expect(confirmed.identity).toMatchObject({
+      handle: 'instagram_creator',
+      label: 'Creator Name',
+      profileUrl: 'https://www.instagram.com/instagram_creator/',
+    });
+    expect(connected).toEqual([
+      {
+        platform: 'instagram',
+        profileKey: 'acct-creator',
+        identity: {
+          handle: 'instagram_creator',
+          label: 'Creator Name',
+          profileUrl: 'https://www.instagram.com/instagram_creator/',
+        },
+      },
+    ]);
+
+    await pool.logoutPlatform('acct-creator', 'instagram', 'user-1');
+    expect(disconnected).toEqual([{ platform: 'instagram', profileKey: 'acct-creator' }]);
+
+    await pool.closeAll();
+  });
+
+  test('choosePlatformInitialUrl and shouldRedirectLoginTab route authenticated tabs to home pages', () => {
+    expect(choosePlatformInitialUrl('linkedin', true)).toBe('https://www.linkedin.com/feed/');
+    expect(choosePlatformInitialUrl('x', true)).toBe('https://x.com/home');
+    expect(choosePlatformInitialUrl('instagram', true)).toBe('https://www.instagram.com/');
+
+    expect(choosePlatformInitialUrl('linkedin', false)).toBe('https://www.linkedin.com/login');
+    expect(choosePlatformInitialUrl('x', false)).toBe('https://x.com/i/flow/login');
+    expect(choosePlatformInitialUrl('instagram', false)).toBe('https://www.instagram.com/accounts/login/');
+
+    expect(shouldRedirectLoginTab('about:blank', true)).toBe(true);
+    expect(shouldRedirectLoginTab('https://www.linkedin.com/login/', true)).toBe(true);
+    expect(shouldRedirectLoginTab('https://x.com/i/flow/login', true)).toBe(true);
+    expect(shouldRedirectLoginTab('https://www.instagram.com/accounts/login/', true)).toBe(true);
+    expect(shouldRedirectLoginTab('https://www.linkedin.com/feed/', true)).toBe(false);
+    expect(shouldRedirectLoginTab('https://www.linkedin.com/login/', false)).toBe(false);
   });
 });

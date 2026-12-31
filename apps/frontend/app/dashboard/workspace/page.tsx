@@ -10,6 +10,16 @@ export const metadata: Metadata = {
 
 export default async function WorkspacePage() {
   const host = (await headers()).get('host') || '';
-  if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host)) notFound();
+  const isLoopback = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host);
+  let matchesPublicOrigin = false;
+  const publicOrigin = process.env.UTOMATOR_PUBLIC_ORIGIN?.trim();
+  if (publicOrigin) {
+    try {
+      matchesPublicOrigin = new URL(publicOrigin).host === host;
+    } catch {
+      matchesPublicOrigin = false;
+    }
+  }
+  if (!isLoopback && !matchesPublicOrigin) notFound();
   return <DashboardShell initialPane="workspace" />;
 }

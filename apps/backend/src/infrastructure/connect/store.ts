@@ -11,6 +11,7 @@ export type ConnectionRecord = {
   platform: string;
   handle: string;
   profileUrl: string;
+  profileKey?: string;
 };
 
 /** Atomic JSON write with owner-only final-path permissions (parity with the previous connector write path). */

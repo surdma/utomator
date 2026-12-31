@@ -1,12 +1,12 @@
 # Utomator
 
-Utomator is a local-first, human-controlled automation product. The repository contains two
-applications in one npm-compatible, pnpm-managed workspace:
+Utomator is a human-controlled automation product organized into three applications:
 
 ```text
 apps/
   frontend/   Next.js landing page, dashboard, pipeline, crafts, editorial, growth and other operator pages
   backend/    Fastify API, Playwright runner, connector services, Drizzle database and tests
+  engine/     Lightweight Linux execution runtime: shared single Chrome, isolated BrowserContexts, Xvfb, Redis/BullMQ worker runtime, and optional on-demand VNC
 ```
 
 This repository is the standalone home for Utomator after migration from `surdma/devsurma-frontend`
@@ -53,7 +53,7 @@ Requires Node.js 22+, pnpm 10 and Chromium:
 corepack enable
 pnpm install --frozen-lockfile
 pnpm --filter @utomator/backend exec playwright install chromium
-pnpm dev:automate
+pnpm dev
 ```
 
 Visit `http://127.0.0.1:3000` or the local `/dashboard/pipeline` operator page. The Fastify API
@@ -75,8 +75,41 @@ pnpm --filter @utomator/backend test:integration
 
 The fixture-driven browser tests do not change real LinkedIn or X accounts. Live social publishing
 and browser actions require explicit owner authorization, connector verification and confirmation
-checkpoints. See `apps/backend/.env.example` and `apps/backend/README.md` for service setup and
-limitations.
+checkpoints. See `apps/backend/README.md` for service setup and limitations.
+
+## Launching in Docker
+
+Copy each app's `.env.example` to `.env`:
+
+- `apps/frontend/.env`
+- `apps/backend/.env`
+- `apps/engine/.env`
+
+Set `DATABASE_URL` (and optional `REDIS_URL` / `GROQ_API_KEY`) in `apps/backend/.env`, ensuring `UTOMATOR_BROWSER_WORKER_TOKEN` matches in `apps/backend/.env` and `apps/engine/.env`, then run:
+
+```bash
+pnpm docker:up
+```
+
+To scale shared-Chrome engine containers horizontally:
+
+```bash
+docker compose up -d --scale engine=N
+```
+
+To stop the stack:
+
+```bash
+pnpm docker:down
+```
+
+To connect a VNC viewer on demand (after booting, `ENABLE_VNC=false` uses 0 RAM by default):
+
+```bash
+docker compose exec engine node -e "fetch('http://127.0.0.1:3200/vnc/start',{method:'POST',headers:{authorization:'Bearer '+process.env.UTOMATOR_BROWSER_WORKER_TOKEN}}).then(r=>r.text()).then(console.log)"
+# Connect VNC client to 127.0.0.1:5900 (or set ENABLE_VNC=true in apps/engine/.env)
+# Stop VNC when done: replace /vnc/start with /vnc/stop
+```
 
 ## Architecture and product knowledge
 

@@ -16,11 +16,31 @@ import {
   selectEvictionCandidate,
   validateProfileKey,
 } from '../../domain/browser-profile.js';
+import {
+  type ConnectedSocialAccount,
+  connectSocialPlatform,
+  disconnectSocialPlatform,
+  type SocialPlatform,
+} from '../../domain/social-accounts.js';
+import type { DocumentStore } from '../db/documents.js';
 import { runtimePath } from '../runtime/paths.js';
 import type { CredentialVault } from './credential-vault.js';
 import { detectHitlRequirement, type PageInspection } from './hitl-detector.js';
-import { BrowserSession } from './session.js';
+import {
+  createRemoteWorkerHandle,
+  RemoteBrowserWorkerClient,
+} from './remote-worker-client.js';
+import {
+  BrowserSession,
+  type DiscoveredPlatformIdentity,
+  type NavigationActivity,
+  VIEWPORT_PRESETS,
+  type ViewportPreset,
+} from './session.js';
+import type { StorageStateVault } from './storage-state-vault.js';
 import type { BrokerInput } from './streaming-signin.js';
+
+export type SocialPlatformTab = SocialPlatform;
 
 export interface ManagedBrowserHandle {
   isViewing(): boolean;
@@ -30,8 +50,23 @@ export interface ManagedBrowserHandle {
   currentUrl(): string | undefined;
   navigate(url: string): Promise<void>;
   relay(input: BrokerInput): Promise<void>;
+  relayBatch?(events: BrokerInput[]): Promise<void>;
+  detectAccessBlocked?(): Promise<boolean>;
   inspectPage(): Promise<PageInspection>;
   fillForm(values: Record<string, string>, submit?: boolean): Promise<void>;
+  openPlatformTab?(platform: SocialPlatformTab): Promise<void>;
+  openGoogleTab?(options?: { emailHint?: string; addAnother?: boolean }): Promise<void>;
+  getActivePlatform?(): string;
+  getViewportPreset?(): ViewportPreset;
+  setViewportPreset?(
+    preset: ViewportPreset,
+  ): Promise<{ preset: ViewportPreset; width: number; height: number }>;
+  subscribeFrames?(listener: (base64: string) => void): () => void;
+  detectAuthenticatedPlatforms?(): Promise<SocialPlatformTab[]>;
+  discoverPlatformIdentity?(platform: SocialPlatformTab): Promise<DiscoveredPlatformIdentity>;
+  detectGoogleBrowserSignedIn?(): Promise<boolean>;
+  logoutPlatform?(platform: SocialPlatformTab): Promise<void>;
+  getRecentActivity?(): NavigationActivity[];
   close(): Promise<void>;
 }
 
@@ -41,9 +76,20 @@ export interface BrowserProfilePoolOptions {
   idleTtlMs?: number;
   memoryLimits?: MemoryLimits;
   vault?: CredentialVault;
+  storageStateVault?: StorageStateVault;
+  getDocuments?: () => DocumentStore | undefined;
   now?: () => number;
   sampleMemory?: () => MemorySample;
   launchProfile?: (profileKey: string) => Promise<ManagedBrowserHandle>;
+  onPlatformConnected?: (info: {
+    platform: SocialPlatformTab;
+    profileKey: string;
+    identity: DiscoveredPlatformIdentity;
+  }) => Promise<void>;
+  onPlatformDisconnected?: (info: {
+    platform: SocialPlatformTab;
+    profileKey: string;
+  }) => Promise<void>;
 }
 
 interface ActiveProfileEntry {
@@ -85,6 +131,8 @@ function createRealBrowserHandle(ownerId: string, profileKey: string): Promise<M
       await page.goto(target.toString(), { waitUntil: 'domcontentloaded', timeout: 15000 });
     },
     relay: (input: BrokerInput) => session.relay(input),
+    relayBatch: (events: BrokerInput[]) => session.relayBatch(events),
+    detectAccessBlocked: () => session.detectAccessBlocked(),
     inspectPage: async (): Promise<PageInspection> => {
       const current = session.currentPage;
       if (!current) return { url: '', title: '', bodyText: '', inputs: [] };
@@ -151,6 +199,22 @@ function createRealBrowserHandle(ownerId: string, profileKey: string): Promise<M
         }
       }
     },
+    openPlatformTab: async (platform: SocialPlatformTab) => {
+      await session.switchPlatformTab(platform);
+    },
+    openGoogleTab: async (options?: { emailHint?: string; addAnother?: boolean }) => {
+      await session.openGoogleAccountTab(options);
+    },
+    getActivePlatform: () => session.getActivePlatform(),
+    getViewportPreset: () => session.getViewportPreset(),
+    setViewportPreset: (preset: ViewportPreset) => session.setViewportPreset(preset),
+    subscribeFrames: (listener: (base64: string) => void) => session.subscribeFrames(listener),
+    detectAuthenticatedPlatforms: () => session.detectAuthenticatedPlatforms(),
+    discoverPlatformIdentity: (platform: SocialPlatformTab) =>
+      session.discoverPlatformIdentity(platform),
+    detectGoogleBrowserSignedIn: () => session.detectGoogleBrowserSignedIn(),
+    logoutPlatform: (platform: SocialPlatformTab) => session.logoutPlatform(platform),
+    getRecentActivity: () => session.getRecentActivity(),
     close: () => session.close(),
   }));
 }
@@ -163,11 +227,17 @@ export class BrowserProfilePool {
   private readonly now: () => number;
   private readonly sampleMemory: () => MemorySample;
   private readonly launchProfile: (profileKey: string) => Promise<ManagedBrowserHandle>;
+  private readonly hasCustomLauncher: boolean;
+  private readonly getDocuments?: () => DocumentStore | undefined;
+  private readonly onPlatformConnected?: BrowserProfilePoolOptions['onPlatformConnected'];
+  private readonly onPlatformDisconnected?: BrowserProfilePoolOptions['onPlatformDisconnected'];
   readonly vault?: CredentialVault;
+  readonly storageStateVault?: StorageStateVault;
 
   private readonly active = new Map<string, ActiveProfileEntry>();
   private readonly launching = new Map<string, Promise<ActiveProfileEntry>>();
   private readonly knownCold = new Set<string>();
+  private readonly frameSubscribers = new Map<string, Set<(frame: string) => void>>();
   private evictions = 0;
   private reaper?: ReturnType<typeof setInterval>;
 
@@ -186,8 +256,24 @@ export class BrowserProfilePool {
     this.now = options.now ?? (() => Date.now());
     this.sampleMemory = options.sampleMemory ?? defaultSampleMemory;
     this.vault = options.vault;
+    this.storageStateVault = options.storageStateVault;
+    this.getDocuments = options.getDocuments;
+    this.onPlatformConnected = options.onPlatformConnected;
+    this.onPlatformDisconnected = options.onPlatformDisconnected;
+    this.hasCustomLauncher = Boolean(options.launchProfile);
+    const workerUrl = process.env.UTOMATOR_BROWSER_WORKER_URL?.trim();
+    const workerToken = process.env.UTOMATOR_BROWSER_WORKER_TOKEN?.trim() || '';
+    const workerClient = workerUrl
+      ? new RemoteBrowserWorkerClient({ baseUrl: workerUrl, token: workerToken })
+      : null;
     this.launchProfile =
-      options.launchProfile ?? ((key) => createRealBrowserHandle(this.ownerId, key));
+      options.launchProfile ??
+      (workerClient
+        ? (key) =>
+            createRemoteWorkerHandle(workerClient, key, {
+              storageStateVault: this.storageStateVault,
+            })
+        : (key) => createRealBrowserHandle(this.ownerId, key));
   }
 
   startReaper(intervalMs = 15_000): void {
@@ -255,6 +341,7 @@ export class BrowserProfilePool {
         };
         this.knownCold.delete(key);
         this.active.set(key, entry);
+        handle.subscribeFrames?.((frame) => this.broadcastFrame(key, frame));
         return entry;
       })
       .finally(() => {
@@ -468,6 +555,404 @@ export class BrowserProfilePool {
     await entry.handle.relay(input);
   }
 
+  async sendInputBatch(rawKey: string, events: BrokerInput[]): Promise<void> {
+    const key = validateProfileKey(rawKey);
+    const entry = this.active.get(key);
+    if (!entry) throw new Error('Browser profile is not active');
+    if (entry.mode !== 'interactive-hitl') {
+      throw new Error('Interactive control must be enabled before sending input');
+    }
+    entry.lastActivityAt = this.now();
+    if (entry.handle.relayBatch) {
+      await entry.handle.relayBatch(events);
+      return;
+    }
+    for (const event of events) {
+      await entry.handle.relay(event);
+    }
+  }
+
+  async setViewportPreset(
+    rawKey: string,
+    preset: ViewportPreset,
+  ): Promise<{ ok: true; preset: ViewportPreset; width: number; height: number }> {
+    const key = validateProfileKey(rawKey);
+    const entry = this.active.get(key);
+    const fallback = VIEWPORT_PRESETS[preset];
+    if (!entry) {
+      throw new Error('Browser profile is not active');
+    }
+    entry.lastActivityAt = this.now();
+    if (entry.handle.setViewportPreset) {
+      const size = await entry.handle.setViewportPreset(preset);
+      return { ok: true, ...size };
+    }
+    return { ok: true, ...fallback };
+  }
+
+  async openPlatform(
+    rawKey: string,
+    platform: SocialPlatformTab,
+    options: { interactive?: boolean; userId?: string; viewportPreset?: ViewportPreset } = {},
+  ): Promise<ProfileSnapshot & { activePlatform: string }> {
+    const key = validateProfileKey(rawKey);
+    if (!this.active.has(key)) await this.acquire(key);
+    const entry = this.active.get(key)!;
+    entry.viewerCount = Math.max(1, entry.viewerCount);
+    entry.lastActivityAt = this.now();
+    if (options.viewportPreset && entry.handle.setViewportPreset) {
+      await entry.handle.setViewportPreset(options.viewportPreset).catch(() => undefined);
+    }
+    if (options.interactive) {
+      entry.mode = 'interactive-hitl';
+      entry.hitlReason = 'user-control';
+      entry.hitlMessage = undefined;
+    } else if (entry.mode === 'headless') {
+      entry.mode = 'watching';
+    }
+    await entry.handle.beginView();
+    if (entry.handle.openPlatformTab) {
+      await entry.handle.openPlatformTab(platform);
+    }
+    const activePlatform = entry.handle.getActivePlatform?.() ?? platform;
+    return { ...this.toSnapshot(entry), activePlatform };
+  }
+
+  private broadcastFrame(key: string, frame: string): void {
+    const subs = this.frameSubscribers.get(key);
+    if (!subs) return;
+    for (const listener of subs) {
+      try {
+        listener(frame);
+      } catch {
+        /* slow or closed consumer must not stall screencast */
+      }
+    }
+  }
+
+  async openGoogleLogin(
+    rawKey: string,
+    options: {
+      emailHint?: string;
+      addAnother?: boolean;
+      interactive?: boolean;
+      userId?: string;
+      viewportPreset?: ViewportPreset;
+    } = {},
+  ): Promise<ProfileSnapshot & { activePlatform: string }> {
+    const key = validateProfileKey(rawKey);
+    if (!this.active.has(key)) await this.acquire(key);
+    const entry = this.active.get(key)!;
+    entry.viewerCount = Math.max(1, entry.viewerCount);
+    entry.lastActivityAt = this.now();
+    if (options.viewportPreset && entry.handle.setViewportPreset) {
+      await entry.handle.setViewportPreset(options.viewportPreset).catch(() => undefined);
+    }
+    if (options.interactive !== false) {
+      entry.mode = 'interactive-hitl';
+      entry.hitlReason = 'user-control';
+      entry.hitlMessage = undefined;
+    } else if (entry.mode === 'headless') {
+      entry.mode = 'watching';
+    }
+    await entry.handle.beginView();
+    if (entry.handle.openGoogleTab) {
+      await entry.handle.openGoogleTab({
+        emailHint: options.emailHint,
+        addAnother: options.addAnother,
+      });
+    }
+    const activePlatform = entry.handle.getActivePlatform?.() ?? 'google';
+    return { ...this.toSnapshot(entry), activePlatform };
+  }
+
+  async confirmGoogleBrowserLogin(
+    rawKey: string,
+    userId?: string,
+  ): Promise<{ ok: true; googleBrowserSignedIn: true }> {
+    const key = validateProfileKey(rawKey);
+    if (!this.active.has(key)) {
+      await this.acquire(key);
+    }
+    const entry = this.active.get(key);
+    const signedIn = entry?.handle.detectGoogleBrowserSignedIn
+      ? await entry.handle.detectGoogleBrowserSignedIn()
+      : false;
+    if (!signedIn) {
+      throw new Error('Please finish signing in to your Google account first.');
+    }
+    const docs = this.getDocuments?.();
+    if (docs && userId) {
+      const existing = await docs
+        .get<{ signedIn?: boolean; deferred?: boolean }>('google-browser-profiles', userId)
+        .catch(() => null);
+      await docs
+        .put(
+          'google-browser-profiles',
+          userId,
+          {
+            signedIn: true,
+            deferred: false,
+            profileKey: key,
+            updatedAt: new Date(this.now()).toISOString(),
+          },
+          existing?.version ?? 0,
+        )
+        .catch(() => undefined);
+    }
+    return { ok: true, googleBrowserSignedIn: true };
+  }
+
+  async skipGoogleBrowserLogin(
+    rawKey: string,
+    userId?: string,
+  ): Promise<{ ok: true; deferred: true }> {
+    const key = validateProfileKey(rawKey);
+    const docs = this.getDocuments?.();
+    if (docs && userId) {
+      const existing = await docs
+        .get<{ signedIn?: boolean; deferred?: boolean }>('google-browser-profiles', userId)
+        .catch(() => null);
+      const alreadySignedIn = Boolean(existing?.value?.signedIn);
+      await docs
+        .put(
+          'google-browser-profiles',
+          userId,
+          {
+            signedIn: alreadySignedIn,
+            deferred: true,
+            profileKey: key,
+            updatedAt: new Date(this.now()).toISOString(),
+          },
+          existing?.version ?? 0,
+        )
+        .catch(() => undefined);
+    }
+    return { ok: true, deferred: true };
+  }
+
+  async confirmPlatformLogin(
+    rawKey: string,
+    platform: SocialPlatformTab,
+    userId?: string,
+  ): Promise<{
+    ok: true;
+    platform: SocialPlatformTab;
+    detectedAuthenticated: SocialPlatformTab[];
+    connectedPlatforms: SocialPlatformTab[];
+    identity?: DiscoveredPlatformIdentity;
+  }> {
+    const key = validateProfileKey(rawKey);
+    const label = platform === 'linkedin' ? 'LinkedIn' : platform === 'x' ? 'X' : 'Instagram';
+    if (!this.active.has(key)) {
+      await this.acquire(key);
+    }
+    const entry = this.active.get(key);
+    const detectedAuthenticated = entry?.handle.detectAuthenticatedPlatforms
+      ? await entry.handle.detectAuthenticatedPlatforms()
+      : [];
+    if (!detectedAuthenticated.includes(platform)) {
+      throw new Error(`Please finish signing in to ${label} in the browser view above first.`);
+    }
+
+    const fallbackIdentity: DiscoveredPlatformIdentity =
+      platform === 'linkedin'
+        ? {
+            handle: 'linkedin-member',
+            label: 'LinkedIn',
+            profileUrl: 'https://www.linkedin.com/in/linkedin-member/',
+          }
+        : platform === 'x'
+          ? { handle: 'x-member', label: 'X', profileUrl: 'https://x.com/x-member' }
+          : {
+              handle: 'instagram-member',
+              label: 'Instagram',
+              profileUrl: 'https://www.instagram.com/instagram-member/',
+            };
+    const identity = entry?.handle.discoverPlatformIdentity
+      ? await entry.handle.discoverPlatformIdentity(platform).catch(() => fallbackIdentity)
+      : fallbackIdentity;
+
+    const docs = this.getDocuments?.();
+    let existingAccounts: ConnectedSocialAccount[] = [];
+    let existingVersion = 0;
+    if (docs && userId) {
+      const record = await docs
+        .get<{ accounts?: ConnectedSocialAccount[]; platforms?: SocialPlatformTab[] }>(
+          'connected-social-platforms',
+          userId,
+        )
+        .catch(() => null);
+      existingVersion = record?.version ?? 0;
+      if (Array.isArray(record?.value?.accounts)) {
+        existingAccounts = record.value.accounts;
+      } else if (Array.isArray(record?.value?.platforms)) {
+        existingAccounts = record.value.platforms.map((p) => ({
+          platform: p,
+          connectedAt: new Date(this.now()).toISOString(),
+          verifiedByCookie: true,
+        }));
+      }
+    }
+
+    const updatedAccounts = connectSocialPlatform(
+      existingAccounts,
+      {
+        platform,
+        connectedAt: new Date(this.now()).toISOString(),
+        verifiedByCookie: true,
+      },
+      { allowIdempotentReconfirm: true },
+    );
+    const connectedPlatforms = updatedAccounts.map((a) => a.platform);
+
+    if (docs && userId) {
+      await docs
+        .put(
+          'connected-social-platforms',
+          userId,
+          {
+            accounts: updatedAccounts,
+            platforms: connectedPlatforms,
+            updatedAt: new Date(this.now()).toISOString(),
+          },
+          existingVersion,
+        )
+        .catch(() => undefined);
+    }
+
+    await this.onPlatformConnected?.({
+      platform,
+      profileKey: key,
+      identity,
+    });
+
+    return {
+      ok: true,
+      platform,
+      detectedAuthenticated,
+      connectedPlatforms,
+      identity,
+    };
+  }
+
+  async logoutPlatform(
+    rawKey: string,
+    platform: SocialPlatformTab,
+    userId?: string,
+  ): Promise<{ ok: true; platform: SocialPlatformTab; connectedPlatforms: SocialPlatformTab[] }> {
+    const key = validateProfileKey(rawKey);
+    const wasActive = this.active.has(key);
+    if (!wasActive) await this.acquire(key);
+    const entry = this.active.get(key);
+    if (entry?.handle.logoutPlatform) {
+      await entry.handle.logoutPlatform(platform);
+    }
+    if (!wasActive) {
+      await this.evict(key);
+    }
+
+    const docs = this.getDocuments?.();
+    let existingAccounts: ConnectedSocialAccount[] = [];
+    let existingVersion = 0;
+    if (docs && userId) {
+      const record = await docs
+        .get<{ accounts?: ConnectedSocialAccount[]; platforms?: SocialPlatformTab[] }>(
+          'connected-social-platforms',
+          userId,
+        )
+        .catch(() => null);
+      existingVersion = record?.version ?? 0;
+      if (Array.isArray(record?.value?.accounts)) {
+        existingAccounts = record.value.accounts;
+      } else if (Array.isArray(record?.value?.platforms)) {
+        existingAccounts = record.value.platforms.map((p) => ({
+          platform: p,
+          connectedAt: new Date(this.now()).toISOString(),
+          verifiedByCookie: true,
+        }));
+      }
+      const nextAccounts = disconnectSocialPlatform(existingAccounts, platform);
+      const connectedPlatforms = nextAccounts.map((a) => a.platform);
+      await docs
+        .put(
+          'connected-social-platforms',
+          userId,
+          {
+            accounts: nextAccounts,
+            platforms: connectedPlatforms,
+            updatedAt: new Date(this.now()).toISOString(),
+          },
+          existingVersion,
+        )
+        .catch(() => undefined);
+      await this.onPlatformDisconnected?.({ platform, profileKey: key });
+      return { ok: true, platform, connectedPlatforms };
+    }
+    await this.onPlatformDisconnected?.({ platform, profileKey: key });
+    return { ok: true, platform, connectedPlatforms: [] };
+  }
+
+  subscribeFrames(rawKey: string, listener: (base64: string) => void): () => void {
+    const key = validateProfileKey(rawKey);
+    let subs = this.frameSubscribers.get(key);
+    if (!subs) {
+      subs = new Set();
+      this.frameSubscribers.set(key, subs);
+    }
+    subs.add(listener);
+    return () => {
+      const current = this.frameSubscribers.get(key);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) this.frameSubscribers.delete(key);
+    };
+  }
+
+  async getActivity(rawKey: string): Promise<{
+    profileKey: string;
+    mode: ProfileMode;
+    activePlatform: string;
+    googleBrowserSignedIn: boolean;
+    accessBlocked: boolean;
+    detectedPlatforms: SocialPlatformTab[];
+    activity: NavigationActivity[];
+  }> {
+    const key = validateProfileKey(rawKey);
+    const entry = this.active.get(key);
+    if (!entry) {
+      return {
+        profileKey: key,
+        mode: 'cold',
+        activePlatform: 'general',
+        googleBrowserSignedIn: false,
+        accessBlocked: false,
+        detectedPlatforms: [],
+        activity: [],
+      };
+    }
+    const [detectedPlatforms, googleBrowserSignedIn, accessBlocked] = await Promise.all([
+      entry.handle.detectAuthenticatedPlatforms
+        ? entry.handle.detectAuthenticatedPlatforms()
+        : Promise.resolve([]),
+      entry.handle.detectGoogleBrowserSignedIn
+        ? entry.handle.detectGoogleBrowserSignedIn()
+        : Promise.resolve(false),
+      entry.handle.detectAccessBlocked
+        ? entry.handle.detectAccessBlocked().catch(() => false)
+        : Promise.resolve(false),
+    ]);
+    return {
+      profileKey: key,
+      mode: entry.mode,
+      activePlatform: entry.handle.getActivePlatform?.() ?? 'general',
+      googleBrowserSignedIn,
+      accessBlocked,
+      detectedPlatforms,
+      activity: entry.handle.getRecentActivity?.() ?? [],
+    };
+  }
+
   getFrame(rawKey: string): {
     profileKey: string;
     mode: ProfileMode;
@@ -563,5 +1048,6 @@ export class BrowserProfilePool {
     this.stopReaper();
     const keys = [...this.active.keys()];
     await Promise.all(keys.map((k) => this.evict(k)));
+    this.frameSubscribers.clear();
   }
 }

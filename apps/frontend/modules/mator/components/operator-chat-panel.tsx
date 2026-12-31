@@ -105,6 +105,7 @@ type Props = {
   pane: DashboardPane;
   selectedCraftSlug: string | null;
   mobileChatOpen: boolean;
+  inlineMobile?: boolean;
   showChat: boolean;
   onClose: () => void;
   conversation: ChatMessage[];
@@ -197,6 +198,7 @@ export default function OperatorChatPanel({
   pane,
   selectedCraftSlug,
   mobileChatOpen,
+  inlineMobile = false,
   showChat,
   onClose,
   conversation,
@@ -417,7 +419,9 @@ export default function OperatorChatPanel({
       className={
         (mobileChatOpen || showChat ? 'flex min-w-0 flex-col ' : 'hidden ') +
         (mobileChatOpen
-          ? 'fixed inset-0 z-50 h-dvh w-full bg-[#f5f7f8] p-2 '
+          ? inlineMobile
+            ? 'h-[calc(100dvh-9rem)] min-h-0 w-full flex-1 lg:h-full '
+            : 'fixed inset-0 z-50 h-dvh w-full bg-[#f5f7f8] p-2 '
           : '') +
         (showChat
           ? 'lg:static lg:z-auto lg:flex lg:h-full lg:min-h-0 lg:w-full lg:overflow-hidden lg:bg-transparent lg:p-0 lg:shadow-none '
@@ -427,7 +431,11 @@ export default function OperatorChatPanel({
     >
       <button
         type="button"
-        className="mb-2 inline-flex min-h-10 items-center justify-end gap-2 self-end px-2 text-xs font-semibold text-slate-700 lg:hidden"
+        className={
+          inlineMobile
+            ? 'hidden'
+            : 'mb-2 inline-flex min-h-10 items-center justify-end gap-2 self-end px-2 text-xs font-semibold text-slate-700 lg:hidden'
+        }
         onClick={onClose}
         aria-label="Close operator chat"
       >

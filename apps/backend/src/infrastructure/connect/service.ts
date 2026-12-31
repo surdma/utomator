@@ -1,4 +1,5 @@
-﻿import type { Page } from 'playwright';
+﻿import { randomUUID } from 'node:crypto';
+import type { Page } from 'playwright';
 import type { BrowserPort } from '../browser/provider.js';
 import { BrowserSession } from '../browser/session.js';
 import type { BrokerInput } from '../browser/streaming-signin.js';
@@ -109,6 +110,75 @@ export class ConnectorService {
   }
   async disconnect(id: string) {
     return this.session.disconnect(id);
+  }
+  async profileKeyFor(accountId: string): Promise<string | undefined> {
+    return (await this.store.get())[accountId]?.profileKey;
+  }
+  /**
+   * Register or refresh a real social login discovered from a user's persistent Chrome profile.
+   * Enforces strictly 1 connected account per platform until disconnected/logged out.
+   */
+  async registerProfileConnection(input: {
+    platform: 'linkedin' | 'x' | 'instagram';
+    handle: string;
+    label: string;
+    profileUrl: string;
+    avatarUrl?: string;
+    profileKey: string;
+  }): Promise<{ accountId: string; status: 'connected' }> {
+    const [state, records] = await Promise.all([this.accounts.get(), this.store.get()]);
+    const existing = state.socialAccounts.find((item) => item.platform === input.platform);
+    let accountId: string;
+
+    if (existing) {
+      const sameHandle = existing.handle.toLowerCase() === input.handle.toLowerCase();
+      if (sameHandle) {
+        accountId = existing.id;
+      } else {
+        const verified = records[existing.id];
+        if (verified?.platform === input.platform) {
+          throw new Error(
+            `PLATFORM_ALREADY_CONNECTED: Log out of ${input.platform} before connecting a different account.`,
+          );
+        }
+        await this.accounts.removeSocial(state.revision, existing.id);
+        accountId = existing.id;
+      }
+    } else {
+      accountId = randomUUID();
+    }
+
+    await this.accounts.linkVerifiedSocial(accountId, {
+      platform: input.platform,
+      label: input.label,
+      handle: input.handle,
+      profileUrl: input.profileUrl,
+      ...(input.avatarUrl ? { avatarUrl: input.avatarUrl } : {}),
+    });
+    await this.store.update(accountId, {
+      accountId,
+      verifiedAt: new Date().toISOString(),
+      platform: input.platform,
+      handle: input.handle,
+      profileUrl: input.profileUrl,
+      profileKey: input.profileKey,
+    });
+    const updated = (await this.accounts.get()).socialAccounts.find((item) => item.id === accountId);
+    await this.audit('session-verified', updated);
+    return { accountId, status: 'connected' };
+  }
+  /** Remove a platform's account and verified record when logged out from the Chrome profile. */
+  async disconnectProfilePlatform(platform: 'linkedin' | 'x' | 'instagram'): Promise<void> {
+    const state = await this.accounts.get();
+    const matches = state.socialAccounts.filter((item) => item.platform === platform);
+    if (matches.length === 0) return;
+    let revision = state.revision;
+    for (const row of matches) {
+      await this.store.update(row.id, null);
+      const next = await this.accounts.removeSocial(revision, row.id);
+      revision = next.revision;
+      await this.audit('disconnected', row);
+    }
   }
   private async audit(action: AuditAction, account?: SocialAccount) {
     if (!this.documents) return;

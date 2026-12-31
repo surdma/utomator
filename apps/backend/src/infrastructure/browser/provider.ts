@@ -1,4 +1,7 @@
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { type Browser, type BrowserContext, type CDPSession, chromium, type Page } from 'playwright';
 import { runtimePath } from '../runtime/paths.js';
 
@@ -44,15 +47,109 @@ export const LEAN_CHROMIUM_ARGS = [
   '--disk-cache-size=33554432',
 ] as const;
 
+export function resolveLaunchChannel(installedChromePath: string | undefined): 'chrome' | undefined {
+  return installedChromePath?.trim() ? 'chrome' : undefined;
+}
+
+export type DisplayLaunchPolicy = {
+  headless: boolean;
+  channel: 'chrome' | undefined;
+  extraArgs: string[];
+};
+
+/**
+ * Choose whether to run Chrome headed (off-screen on desktop, Xvfb on Linux with DISPLAY)
+ * or headless (CI, tests, containers without Chrome/DISPLAY).
+ * Headed genuine Chrome prevents headless-only HTTP 403 blocks on sites like X.
+ */
+export function resolveDisplayLaunchPolicy(options?: {
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  chromePath?: string | undefined;
+}): DisplayLaunchPolicy {
+  const env = options?.env ?? process.env;
+  const platform = options?.platform ?? process.platform;
+  const chromePath =
+    options && 'chromePath' in options ? options.chromePath : findInstalledChromeExecutable();
+  const channel = resolveLaunchChannel(chromePath);
+
+  if (
+    env.UTOMATOR_BROWSER_HEADLESS === 'true' ||
+    env.NODE_ENV === 'test' ||
+    env.VITEST === 'true' ||
+    !channel
+  ) {
+    return { headless: true, channel, extraArgs: [] };
+  }
+
+  const canRunHeaded =
+    platform === 'win32' ||
+    platform === 'darwin' ||
+    (platform === 'linux' && Boolean(env.DISPLAY?.trim()));
+
+  if (canRunHeaded) {
+    return {
+      headless: false,
+      channel,
+      extraArgs: [
+        '--window-position=10000,10000',
+        '--window-size=1366,850',
+        '--disable-backgrounding-occluded-windows',
+        '--disable-renderer-backgrounding',
+        '--disable-infobars',
+      ],
+    };
+  }
+
+  return { headless: true, channel, extraArgs: [] };
+}
+
+/**
+ * On Windows, close any lingering native (non-Playwright) Chrome window holding `--user-data-dir=<dir>`
+ * so Chrome flushes SQLite cookies to disk and Playwright `channel: 'chrome'` can open the profile cleanly.
+ */
+async function closeNativeChromeForProfileDir(dir: string): Promise<void> {
+  if (process.platform !== 'win32') return;
+  await new Promise<void>((resolve) => {
+    execFile(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-Command',
+        [
+          '$target = $env:UTOMATOR_TARGET_DIR',
+          'if (-not $target) { exit 0 }',
+          '$procs = Get-CimInstance Win32_Process -Filter "Name=\'chrome.exe\'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($target, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and $_.CommandLine -notlike "*--remote-debugging-pipe*" -and $_.CommandLine -notlike "*--type=*" }',
+          'foreach ($p in $procs) { $gp = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue; if ($gp) { $gp.CloseMainWindow() | Out-Null } }',
+          '$deadline = (Get-Date).AddMilliseconds(2500)',
+          'while ((Get-Date) -lt $deadline) {',
+          '  $still = Get-CimInstance Win32_Process -Filter "Name=\'chrome.exe\'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($target, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and $_.CommandLine -notlike "*--remote-debugging-pipe*" -and $_.CommandLine -notlike "*--type=*" }',
+          '  if (-not $still) { break }',
+          '  Start-Sleep -Milliseconds 150',
+          '}',
+        ].join('; '),
+      ],
+      { env: { ...process.env, UTOMATOR_TARGET_DIR: dir } },
+      () => resolve(),
+    );
+  });
+}
+
 export async function launchPersistent(
   dir: string,
   options: LaunchOptions = {},
 ): Promise<BrowserContext> {
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  return chromium.launchPersistentContext(dir, {
-    // Servers have no display. Playwright Chromium stays headless; do not open a window.
-    headless: true,
-    args: [...LEAN_CHROMIUM_ARGS],
+  const policy = resolveDisplayLaunchPolicy();
+  const args = policy.headless
+    ? [...LEAN_CHROMIUM_ARGS]
+    : [
+        ...LEAN_CHROMIUM_ARGS.filter((arg) => arg !== '--disable-gpu'),
+        ...policy.extraArgs,
+      ];
+  const baseOptions = {
+    headless: policy.headless,
+    args,
     viewport: options.viewport ?? { ...DEFAULT_VIEWPORT },
     acceptDownloads: false,
     ...(options.userAgent ? { userAgent: options.userAgent } : {}),
@@ -61,7 +158,49 @@ export async function launchPersistent(
     ...(typeof options.deviceScaleFactor === 'number'
       ? { deviceScaleFactor: options.deviceScaleFactor }
       : {}),
-  });
+  };
+  if (!policy.channel) {
+    return chromium.launchPersistentContext(dir, baseOptions);
+  }
+  try {
+    // Always use genuine installed Google Chrome when available so Windows App-Bound
+    // Encrypted cookies created during native sign-in remain readable in headless mode.
+    return await chromium.launchPersistentContext(dir, { ...baseOptions, channel: policy.channel });
+  } catch {
+    await closeNativeChromeForProfileDir(dir);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    try {
+      return await chromium.launchPersistentContext(dir, {
+        ...baseOptions,
+        channel: policy.channel,
+      });
+    } catch {
+      throw new Error(
+        'Close the open Chrome window for this workspace so Live Browser can take over.',
+      );
+    }
+  }
+}
+
+/**
+ * Locate a genuine locally installed Google Chrome executable without Playwright or WebDriver.
+ */
+export function findInstalledChromeExecutable(): string | undefined {
+  const candidates: string[] = [];
+  if (process.platform === 'win32') {
+    candidates.push(
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    );
+    if (process.env.LOCALAPPDATA) {
+      candidates.push(join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+    }
+  } else if (process.platform === 'darwin') {
+    candidates.push('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
+  } else {
+    candidates.push('/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium-browser');
+  }
+  return candidates.find((candidate) => existsSync(candidate));
 }
 
 export function scratchDirectory(label: string): string {

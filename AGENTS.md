@@ -4,7 +4,7 @@ Agents read this file first, then `DESIGN.md`, then the `package.json` of the ap
 
 ## Where code goes
 
-Backend is one Fastify process. Dependencies point inward.
+Backend is one Fastify process (`apps/backend`, own `Dockerfile` and `.env.example`). Dependencies point inward.
 
 - `apps/backend/src/domain` — entities and invariants. No Fastify, Drizzle, Playwright, filesystem, or Groq.
 - `apps/backend/src/application` — use cases and ports. No framework imports.
@@ -14,7 +14,7 @@ Backend is one Fastify process. Dependencies point inward.
 
 Legal: `interface/http/runs.ts` imports a use case from infrastructure or application. Forbidden: `domain/errors.ts` imports `playwright`.
 
-Frontend is one Next.js process. `app/` is routes and layouts only.
+Frontend is one Next.js process (`apps/frontend`, own `Dockerfile` and `.env.example`). `app/` is routes and layouts only.
 
 - `apps/frontend/modules/<feature>/{components,hooks,model,api}`
 - Public import: `modules/<feature>` via `index.ts`
@@ -22,6 +22,8 @@ Frontend is one Next.js process. `app/` is routes and layouts only.
 - Shared primitives: `apps/frontend/components/ui`
 
 Modules: career, connections, crafts, editorial, growth, intelligence, pipeline, research, reviews, settings, workflows, mator, shell.
+
+Shared lightweight Linux execution engine (single Chrome + isolated `BrowserContext`s, Redis/BullMQ worker runtime, `Xvfb`, and optional on-demand `x11vnc`) lives standalone in `apps/engine/` (own `Dockerfile`, `package.json`, `server.mjs`, and `.env.example`), excluded from the pnpm workspace so it builds independently inside Docker without touching `pnpm-lock.yaml`. `docker-compose.yml` links each app to its own `Dockerfile` and `env_file:` (`./apps/frontend/.env`, `./apps/backend/.env`, `./apps/engine/.env`), with loopback-only VNC (`127.0.0.1:5900:5900`, `ENABLE_VNC=false` by default).
 
 ## Hard stops
 
@@ -49,20 +51,12 @@ Backend changes start with a failing Vitest test. Move behavior, then delete the
 
 ## Commands
 
-- `pnpm --filter @utomator/backend test:unit`
-- `pnpm --filter @utomator/backend test:feature`
-- `pnpm test:backend`
-- `pnpm --filter @utomator/backend typecheck`
-- `pnpm --filter @utomator/backend exec biome check .`
-- `pnpm --filter @utomator/frontend test:unit`
-- `pnpm --filter @utomator/frontend test:feature`
-- `pnpm test:frontend`
-- `pnpm --filter @utomator/frontend typecheck`
-- `pnpm --filter @utomator/frontend exec biome check .`
-- `pnpm --filter @utomator/frontend test:ui`
-- `pnpm --filter @utomator/frontend test:browser`
-- `pnpm --filter @utomator/backend build`
-- `pnpm --filter @utomator/frontend build`
+- `pnpm dev` / `pnpm build` / `pnpm lint` / `pnpm typecheck` / `pnpm test`
+- `pnpm test:backend` / `pnpm test:frontend`
+- `pnpm db:push` / `pnpm db:migrate`
+- `pnpm clean`
+- `pnpm docker:up` / `pnpm docker:down`
+- Per-app filters: `pnpm --filter @utomator/backend {test:unit,test:feature,test:hosted,test:integration,typecheck,build,lint}` and `pnpm --filter @utomator/frontend {test:unit,test:feature,test:ui,test:browser,typecheck,build,lint}`
 
 `test:integration` needs a built frontend and Chromium. `test:hosted` is the hosted OIDC, gateway, and worker suite. Neither proves live LinkedIn access. Fixture green is not provider access.
 

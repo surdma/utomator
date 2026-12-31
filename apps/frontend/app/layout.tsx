@@ -2,7 +2,6 @@ import type { Metadata, Viewport } from 'next';
 import { Inter, JetBrains_Mono } from 'next/font/google';
 import './globals.css';
 import Footer from '@/components/footer';
-import Navbar from '@/components/navbar';
 
 const inter = Inter({
   variable: '--font-sans',
@@ -28,14 +27,14 @@ export const metadata: Metadata = {
     template: '%s | Utomator',
   },
   description:
-    'Local-first browser workflows for LinkedIn and X. Inspect, explicitly approve, and verify account changes with evidence.',
+    'Approval-driven browser workflows for LinkedIn, X, and Instagram. Inspect, approve, and verify account changes with evidence.',
   applicationName: 'Utomator',
   robots: { index: false, follow: false },
   icons: { icon: '/icon.svg' },
   openGraph: {
     title: 'Utomator',
     description:
-      'Local-first, approval-driven browser automation for your accounts.',
+      'Approval-driven browser automation for your accounts.',
     type: 'website',
   },
 };
@@ -54,7 +53,6 @@ export default function RootLayout({
           ' noise flex min-h-dvh flex-col font-sans'
         }
       >
-        <Navbar />
         <div className="flex w-full flex-1 flex-col">{children}</div>
         <Footer />
       </body>

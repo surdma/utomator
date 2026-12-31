@@ -1,6 +1,6 @@
 'use client';
 
-import { MessageSquare } from 'lucide-react';
+import { LayoutGrid, MessageSquare, Mic, Monitor } from 'lucide-react';
 import {
   type FormEvent,
   useCallback,
@@ -11,9 +11,16 @@ import {
 import { LinkedInIcon, TwitterIcon } from '@/components/svgs';
 import { CareerStudio } from '@/modules/career';
 import {
-  BrowserRuntimePanel,
+  authClient,
+  type BrowserTab,
+  type CanvasViewMode,
   type Connector,
   ConnectorOnboarding,
+  fetchWorkspaceSession,
+  VoiceFirstStage,
+  WorkspaceCanvasStage,
+  WorkspaceEntryGate,
+  type WorkspaceSession,
 } from '@/modules/connections';
 import { CraftsLibrary } from '@/modules/crafts';
 import { LinkedInEditorialStudio } from '@/modules/editorial';
@@ -39,10 +46,8 @@ import {
   appendVisualReviewStep,
   buildRunPayload,
   CheckpointDialog,
-  DashboardBottomNav,
   DashboardHeader,
   type DashboardPane,
-  DashboardSidebar,
   PipelineWorkspace,
   type Platform,
   RunHistory,
@@ -57,6 +62,11 @@ import {
 import { LinkedInResearchStudio } from '@/modules/research';
 import { VisualReviewPanel } from '@/modules/reviews';
 import { AccountHome, type SocialAccount } from '@/modules/settings';
+import {
+  DEFAULT_MOBILE_STUDIO_SURFACE,
+  type MobileStudioSurface,
+  resolveMobileStudioVisibility,
+} from '../model/mobile-studio-surface';
 
 export default function DashboardShell({
   initialPane = 'workspace',
@@ -82,7 +92,25 @@ export default function DashboardShell({
   const [connectorRequest, setConnectorRequest] = useState<string | null>(null);
   const [connectorOpenSignal, setConnectorOpenSignal] = useState(0);
   const [chatVisible, setChatVisible] = useState(true);
+  const [workspaceSession, setWorkspaceSession] =
+    useState<WorkspaceSession | null>(null);
+  const [interfaceMode, setInterfaceMode] = useState<'voice' | 'studio'>(
+    'voice',
+  );
+  const [canvasMode, setCanvasMode] = useState<CanvasViewMode>('artboard');
+  const [liveBrowserTab, setLiveBrowserTab] = useState<BrowserTab>('linkedin');
+  const [mobileStudioSurface, setMobileStudioSurface] =
+    useState<MobileStudioSurface>(DEFAULT_MOBILE_STUDIO_SURFACE);
   const [configRequest, setConfigRequest] = useState(0);
+
+  const reloadWorkspaceSession = useCallback(async () => {
+    const next = await fetchWorkspaceSession();
+    setWorkspaceSession(next);
+  }, []);
+
+  useEffect(() => {
+    void reloadWorkspaceSession();
+  }, [reloadWorkspaceSession]);
   const [mobileChatOpen, setMobileChatOpen] = useState(false);
   const [craftsRevision, setCraftsRevision] = useState(0);
   const [, setSelectedNode] = useState('inspect');
@@ -654,6 +682,91 @@ export default function DashboardShell({
     pane !== 'settings' &&
     pane !== 'resumes' &&
     (pane !== 'growth' || libraryView !== 'catalog');
+
+  const handleSignOut = async () => {
+    await authClient.signOut().catch(() => undefined);
+    setInterfaceMode('voice');
+    await reloadWorkspaceSession();
+  };
+
+  const handleOnboardingSocialSelect = async (
+    _socialPlatform: 'linkedin' | 'x' | 'instagram',
+  ) => {
+    setInterfaceMode('voice');
+    await reloadWorkspaceSession();
+  };
+
+  if (pane === 'workspace' && workspaceSession === null) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-[#f5f7f8] text-sm text-[#64748b]">
+        Preparing your workspace...
+      </div>
+    );
+  }
+
+  if (
+    pane === 'workspace' &&
+    workspaceSession &&
+    workspaceSession.onboardingStage !== 'ready'
+  ) {
+    return (
+      <WorkspaceEntryGate
+        session={workspaceSession}
+        onAuthenticated={reloadWorkspaceSession}
+        onPlatformSelected={handleOnboardingSocialSelect}
+      />
+    );
+  }
+
+  const activeChromeProfileKey =
+    workspaceSession?.chromeProfileKey || 'acct-default';
+  const isStudioWorkspace = pane === 'workspace' && interfaceMode === 'studio';
+  const mobileVis = resolveMobileStudioVisibility(mobileStudioSurface);
+  const lastUserMessage = [...conversation]
+    .reverse()
+    .find((m) => m.sender === 'user')?.text;
+  const lastAssistantMessage = [...conversation]
+    .reverse()
+    .find((m) => m.sender === 'assistant')?.text;
+
+  const modeSwitcher =
+    pane === 'workspace' ? (
+      <div
+        role="tablist"
+        aria-label="Workspace mode"
+        className="inline-flex items-center rounded-xl bg-[#f1f5f9] p-1"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={interfaceMode === 'voice'}
+          onClick={() => setInterfaceMode('voice')}
+          className={`inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors ${
+            interfaceMode === 'voice'
+              ? 'bg-white text-[#0f172a] shadow-xs'
+              : 'text-[#64748b] hover:text-[#0f172a]'
+          }`}
+        >
+          <Mic className="size-3.5" aria-hidden="true" />
+          Voice
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={interfaceMode === 'studio'}
+          onClick={() => setInterfaceMode('studio')}
+          className={`inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors ${
+            interfaceMode === 'studio'
+              ? 'bg-white text-[#0f172a] shadow-xs'
+              : 'text-[#64748b] hover:text-[#0f172a]'
+          }`}
+        >
+          <LayoutGrid className="size-3.5" aria-hidden="true" />
+          Studio
+        </button>
+      </div>
+    ) : undefined;
+
   return (
     <div
       data-automate
@@ -661,22 +774,123 @@ export default function DashboardShell({
     >
       <DashboardHeader
         available={available}
-        onRefresh={() => void refresh()}
+        onRefresh={() => {
+          void refresh();
+          void reloadWorkspaceSession();
+        }}
         onOpenHistory={() => navigatePane('history')}
         onOpenAccount={() => navigatePane('profile')}
+        centerSlot={modeSwitcher}
+        authUser={workspaceSession?.user ?? null}
+        onSignOut={workspaceSession?.authenticated ? handleSignOut : undefined}
       />
+      {pane === 'workspace' && interfaceMode === 'voice' && workspaceSession ? (
+        <main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          <ConnectorOnboarding
+            activeId={activeConnector?.id || null}
+            onSelect={onConnectorSelect}
+            requestedId={connectorRequest}
+            onManageProfile={() =>
+              navigateSubpage('/dashboard/profile/connections')
+            }
+            hideTrigger
+            openSignal={connectorOpenSignal}
+          />
+          <VoiceFirstStage
+            session={workspaceSession}
+            voiceActive={aiCall.active || voice.listening}
+            voicePhaseLabel={
+              aiCall.active
+                ? 'Voice session active'
+                : voice.listening
+                  ? 'Listening...'
+                  : 'Ready to listen'
+            }
+            lastTranscript={lastUserMessage}
+            lastAssistantReply={lastAssistantMessage}
+            onToggleVoice={() => {
+              if (aiCall.active) aiCall.end();
+              else void aiCall.start();
+            }}
+            onQuickPrompt={(prompt) => {
+              setMobileStudioSurface('chat');
+              setInterfaceMode('studio');
+              void send(prompt);
+            }}
+            onSwitchToStudio={() => {
+              setMobileStudioSurface('chat');
+              setInterfaceMode('studio');
+            }}
+            onOpenLiveBrowser={() => {
+              setCanvasMode('live-browser');
+              setMobileStudioSurface('live');
+              setInterfaceMode('studio');
+            }}
+            onOpenConnections={() => {
+              const nextMissing = (['linkedin', 'x', 'instagram'] as const).find(
+                (p) => !workspaceSession.connectedPlatforms.includes(p),
+              );
+              setLiveBrowserTab(nextMissing ?? 'linkedin');
+              setCanvasMode('live-browser');
+              setMobileStudioSurface('live');
+              setInterfaceMode('studio');
+            }}
+          />
+        </main>
+      ) : (
       <div
         className={
-          'mx-auto grid w-full max-w-[1920px] grid-cols-1 gap-5 px-4 pt-5 pb-28 md:px-6 lg:min-h-0 lg:flex-1 lg:overflow-hidden lg:pb-5 ' +
+          'mx-auto flex w-full max-w-[1920px] flex-1 flex-col gap-3 px-3 pt-3 pb-4 md:px-6 lg:grid lg:min-h-0 lg:gap-5 lg:overflow-hidden lg:pt-5 lg:pb-5 ' +
           (showChat
-            ? 'lg:grid-cols-[220px_minmax(0,1.7fr)_minmax(16rem,1fr)] xl:grid-cols-[232px_minmax(0,1.7fr)_minmax(16rem,1fr)]'
-            : 'lg:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-[232px_minmax(0,1fr)]')
+            ? 'lg:grid-cols-[minmax(0,1.65fr)_minmax(20rem,1fr)]'
+            : 'lg:grid-cols-1')
         }
       >
-        <DashboardSidebar pane={pane} onNavigate={navigatePane} />
+        {isStudioWorkspace && (
+          <div
+            role="tablist"
+            aria-label="Mobile studio view"
+            className="grid shrink-0 grid-cols-3 gap-1 rounded-2xl border border-[#e2e8f0] bg-white p-1 lg:hidden"
+          >
+            {(
+              [
+                { id: 'chat', label: 'Chat', icon: MessageSquare },
+                { id: 'artboard', label: 'Artboard', icon: LayoutGrid },
+                { id: 'live', label: 'Live', icon: Monitor },
+              ] as const
+            ).map((item) => {
+              const Icon = item.icon;
+              const selectedTab = mobileStudioSurface === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedTab}
+                  onClick={() => {
+                    setMobileStudioSurface(item.id);
+                    if (item.id === 'artboard') setCanvasMode('artboard');
+                    if (item.id === 'live') setCanvasMode('live-browser');
+                  }}
+                  className={`inline-flex min-h-10 cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-semibold transition-colors ${
+                    selectedTab
+                      ? 'bg-[#0f172a] text-white'
+                      : 'text-[#64748b] hover:bg-[#f1f5f9] hover:text-[#0f172a]'
+                  }`}
+                >
+                  <Icon className="size-3.5" aria-hidden="true" />
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
         <main
           data-testid="automation-main-scroll"
-          className="min-w-0 space-y-5 lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:pr-2"
+          className={
+            'min-w-0 space-y-5 lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:pr-2 ' +
+            (isStudioWorkspace && mobileVis.showChat ? 'max-lg:hidden' : '')
+          }
         >
           <ConnectorOnboarding
             activeId={activeConnector?.id || null}
@@ -688,63 +902,75 @@ export default function DashboardShell({
             hideTrigger
             openSignal={connectorOpenSignal}
           />
-          <PipelineWorkspace
-            pane={pane}
-            workflowPlan={workflowPlan}
-            templatePlans={templatePlans}
-            selectedGrowthTemplateId={selectedGrowthTemplateId}
-            growthState={workspaceGrowth}
-            growthExecution={{
-              projection: workspaceExecution,
-              error: workspaceJournalError,
-            }}
-            workspaceOpen={workspaceOpen}
-            savedWorkflows={savedWorkflows}
-            beginNewWorkflow={beginNewWorkflow}
-            selectSavedWorkflow={selectSavedWorkflow}
-            closeWorkspace={closeWorkspace}
-            connectorReady={connectorReady}
-            activeConnector={activeConnector}
-            applyGrowthTemplate={applyGrowthTemplate}
-            chooseAction={chooseAction}
-            platform={platform}
-            action={action}
-            events={events}
-            active={active}
-            busy={busy}
-            planDirty={planDirty}
-            formDirty={formDirty}
-            planSaving={planSaving}
-            activeWorkflow={activeWorkflow}
-            configRequest={configRequest}
-            setWorkflowPlan={setWorkflowPlan}
-            setPlanDirty={setPlanDirty}
-            applyTemplate={applyTemplate}
-            saveWorkflowPlan={async () => {
-              await saveWorkflowPlan();
-            }}
-            cancelRun={cancelRun}
-            runFormError={runFormError}
-            annotateCapture={annotateCapture}
-            form={form}
-            setForm={setForm}
-            selected={selected}
-            scopeSection={scopeSection}
-            setScopeSection={setScopeSection}
-            pageOptions={pageOptions}
-            selectedPage={selectedPage}
-            profilePage={profilePage}
-            setSelectedNode={setSelectedNode}
-            platformLabel={platformLabel}
-            available={available}
-            loadingWorkflow={loadingWorkflow}
-            launchRun={launchRun}
-            resumeRun={resumeRun}
-            pauseRun={pauseRun}
-            setConnectorOpenSignal={setConnectorOpenSignal}
-            PlatformIcon={PlatformIcon}
-          />
-          {pane === 'workspace' && <BrowserRuntimePanel />}
+          {pane === 'workspace' ? (
+            <WorkspaceCanvasStage
+              profileKey={activeChromeProfileKey}
+              userId={workspaceSession?.user?.id}
+              connectedPlatforms={workspaceSession?.connectedPlatforms ?? []}
+              canvasMode={canvasMode}
+              initialTab={liveBrowserTab}
+              hideSurfaceTabsOnMobile={isStudioWorkspace}
+              onCanvasModeChange={setCanvasMode}
+              onConnectionsChanged={reloadWorkspaceSession}
+            >
+              <PipelineWorkspace
+                pane={pane}
+                workflowPlan={workflowPlan}
+                templatePlans={templatePlans}
+                selectedGrowthTemplateId={selectedGrowthTemplateId}
+                growthState={workspaceGrowth}
+                growthExecution={{
+                  projection: workspaceExecution,
+                  error: workspaceJournalError,
+                }}
+                workspaceOpen={workspaceOpen}
+                savedWorkflows={savedWorkflows}
+                beginNewWorkflow={beginNewWorkflow}
+                selectSavedWorkflow={selectSavedWorkflow}
+                closeWorkspace={closeWorkspace}
+                connectorReady={connectorReady}
+                activeConnector={activeConnector}
+                applyGrowthTemplate={applyGrowthTemplate}
+                chooseAction={chooseAction}
+                platform={platform}
+                action={action}
+                events={events}
+                active={active}
+                busy={busy}
+                planDirty={planDirty}
+                formDirty={formDirty}
+                planSaving={planSaving}
+                activeWorkflow={activeWorkflow}
+                configRequest={configRequest}
+                setWorkflowPlan={setWorkflowPlan}
+                setPlanDirty={setPlanDirty}
+                applyTemplate={applyTemplate}
+                saveWorkflowPlan={async () => {
+                  await saveWorkflowPlan();
+                }}
+                cancelRun={cancelRun}
+                runFormError={runFormError}
+                annotateCapture={annotateCapture}
+                form={form}
+                setForm={setForm}
+                selected={selected}
+                scopeSection={scopeSection}
+                setScopeSection={setScopeSection}
+                pageOptions={pageOptions}
+                selectedPage={selectedPage}
+                profilePage={profilePage}
+                setSelectedNode={setSelectedNode}
+                platformLabel={platformLabel}
+                available={available}
+                loadingWorkflow={loadingWorkflow}
+                launchRun={launchRun}
+                resumeRun={resumeRun}
+                pauseRun={pauseRun}
+                setConnectorOpenSignal={setConnectorOpenSignal}
+                PlatformIcon={PlatformIcon}
+              />
+            </WorkspaceCanvasStage>
+          ) : null}
           {pane === 'history' && (
             <RunHistory
               runs={runs}
@@ -821,7 +1047,8 @@ export default function DashboardShell({
         <OperatorChatPanel
           pane={pane}
           selectedCraftSlug={selectedCraftSlug}
-          mobileChatOpen={mobileChatOpen}
+          inlineMobile={isStudioWorkspace}
+          mobileChatOpen={isStudioWorkspace ? mobileVis.showChat : mobileChatOpen}
           showChat={showChat}
           onClose={() => {
             aiCall.end();
@@ -908,27 +1135,7 @@ export default function DashboardShell({
           chatError={matorError}
         />
       </div>
-      <DashboardBottomNav
-        pane={pane}
-        onNavigate={navigatePane}
-        showRun={pane === 'workspace' && !selectedGrowthTemplateId}
-        active={active}
-        platform={platform}
-        action={action}
-        busy={busy}
-        available={available}
-        connectorReady={connectorReady}
-        loadingWorkflow={loadingWorkflow}
-        workflowPlan={workflowPlan}
-        activeWorkflow={activeWorkflow}
-        planDirty={planDirty}
-        formDirty={formDirty}
-        resumeRun={resumeRun}
-        pauseRun={pauseRun}
-        launchRun={launchRun}
-        cancelRun={cancelRun}
-        chatOpen={mobileChatOpen}
-      />
+      )}
 
       <CheckpointDialog
         checkpoint={checkpoint}
@@ -938,25 +1145,6 @@ export default function DashboardShell({
         onDecision={act}
         onCancel={cancelRun}
       />
-      {pane !== 'profile' && pane !== 'resumes' && (
-        <button
-          type="button"
-          aria-label="Open Mator"
-          onClick={() => {
-            setChatVisible(true);
-            setMobileChatOpen(true);
-          }}
-          className={
-            mobileChatOpen
-              ? 'hidden'
-              : 'fixed right-4 bottom-32 z-30 inline-flex min-h-12 items-center gap-2 rounded-full bg-slate-950 px-5 text-sm font-bold text-white shadow-2xl ring-2 ring-white/80 hover:bg-teal-800 focus-visible:outline-2 focus-visible:outline-teal-600 lg:bottom-5 ' +
-                (showChat ? 'lg:hidden' : '')
-          }
-        >
-          <MessageSquare className="size-5" aria-hidden="true" />
-          Mator
-        </button>
-      )}
       {imageDraft && (
         <VisualReviewPanel
           source={imageDraft}

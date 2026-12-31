@@ -26,8 +26,9 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     });
   });
 }
+const host = process.env.UTOMATOR_BIND_HOST?.trim() || '127.0.0.1';
 app
-  .listen({ host: '127.0.0.1', port })
+  .listen({ host, port })
   .then((address) => {
     app.log.info({ address }, 'Automation API ready; use /workspace in the frontend');
   })

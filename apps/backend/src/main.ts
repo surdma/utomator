@@ -3,8 +3,11 @@ import { resolve } from 'node:path';
 import Fastify from 'fastify';
 import { AuthBlockedError } from './domain/errors.js';
 import { isOwnedBy } from './domain/ownership.js';
+import { createBetterAuth } from './infrastructure/auth/better-auth.js';
 import { CredentialVault } from './infrastructure/browser/credential-vault.js';
 import { BrowserProfilePool } from './infrastructure/browser/profile-pool.js';
+import { StorageStateVault } from './infrastructure/browser/storage-state-vault.js';
+import { AutomationQueueService } from './infrastructure/queue/automation-queue.js';
 import { ConnectorService } from './infrastructure/connect/service.js';
 import { CraftLibrary } from './infrastructure/crafts/library.js';
 import {
@@ -27,9 +30,11 @@ import { loadIdentityTimeline } from './infrastructure/profile/profile-timeline.
 import { prepareRun } from './infrastructure/runs/prepare-run.js';
 import { Runner } from './infrastructure/runs/runner.js';
 import { VisualReviewStore } from './infrastructure/runs/visual-review.js';
+import { runtimePath } from './infrastructure/runtime/paths.js';
 import { StepDefinitionStore } from './infrastructure/workflows/step-definitions.js';
 import { WorkflowRegistry } from './infrastructure/workflows/workflow-registry.js';
 import { WorkflowPlanStore } from './infrastructure/workflows/workflow-store.js';
+import { registerAuthRoutes } from './interface/http/auth-routes.js';
 import { registerBrowserRuntimeRoutes } from './interface/http/browser-runtime.js';
 import { registerConnectorRoutes } from './interface/http/connect.js';
 import { registerCraftRoutes } from './interface/http/crafts.js';
@@ -94,6 +99,10 @@ export function buildApp(options: { socialWorkspaceRoot?: string; linkedInFetch?
           'LinkedIn session not authenticated. Reconnect and verify this account.',
         );
     },
+    async (accountId) => {
+      const profileKey = await connectors.profileKeyFor(accountId);
+      return profileKey ? runtimePath('chrome', 'profiles', ownerId, profileKey) : undefined;
+    },
   );
   const profilePlanner = new ProfilePlanner(undefined, () => loadIdentityTimeline(ownerId), ownerId);
   const career = new CareerStore();
@@ -135,13 +144,36 @@ export function buildApp(options: { socialWorkspaceRoot?: string; linkedInFetch?
     ownerId,
     getDocuments: () => database,
   });
+  const storageStateVault = new StorageStateVault({
+    ownerId,
+    getDocuments: () => database,
+  });
+  const automationQueue = new AutomationQueueService({
+    redisUrl: process.env.REDIS_URL?.trim() || undefined,
+  });
   const browserPool = new BrowserProfilePool({
     ownerId,
     vault: credentialVault,
+    storageStateVault,
+    getDocuments: () => database,
+    onPlatformConnected: async ({ platform, profileKey, identity }) => {
+      await connectors.registerProfileConnection({
+        platform,
+        profileKey,
+        ...identity,
+      });
+    },
+    onPlatformDisconnected: async ({ platform }) => {
+      await connectors.disconnectProfilePlatform(platform);
+    },
   });
   browserPool.startReaper();
 
+  const betterAuthRuntime = createBetterAuth(process.env);
+
   app.addHook('onClose', async () => {
+    await automationQueue.close().catch(() => undefined);
+    await betterAuthRuntime.close().catch(() => undefined);
     await browserPool.closeAll();
     await database?.close();
   });
@@ -159,9 +191,14 @@ export function buildApp(options: { socialWorkspaceRoot?: string; linkedInFetch?
         return reply.code(401).send({ error: 'Worker authentication required' });
     }
     // Reject DNS-rebinding requests before serving local résumé content or
-    // accepting a one-time password. The app must stay bound to loopback.
+    // accepting a one-time password. Loopback is strict by default; internal
+    // container-to-container traffic (`backend:3101`) is opt-in via env flag.
     const host = request.headers.host || '';
-    if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host)) {
+    const allowedHostPattern =
+      process.env.UTOMATOR_DOCKER_INTERNAL === 'true'
+        ? /^(localhost|127\.0\.0\.1|backend)(:\d+)?$/i
+        : /^(localhost|127\.0\.0\.1)(:\d+)?$/i;
+    if (!allowedHostPattern.test(host)) {
       return reply.code(403).send({ error: 'Local dashboard only' });
     }
     if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) return;
@@ -211,7 +248,15 @@ export function buildApp(options: { socialWorkspaceRoot?: string; linkedInFetch?
     resolveVisualReview: async (reviewId) => (await visual.yamlFor(reviewId)) !== null,
   });
 
-  registerBrowserRuntimeRoutes(app, browserPool, credentialVault);
+  registerAuthRoutes(app, {
+    auth: betterAuthRuntime.auth,
+    googleConfigured: betterAuthRuntime.googleConfigured,
+    ownerId,
+    browserPool,
+    connectors,
+    getDocuments: () => database,
+  });
+  registerBrowserRuntimeRoutes(app, browserPool, credentialVault, automationQueue);
   registerConnectorRoutes(app, connectors);
   registerEditorialRoutes(app, linkedInPublisher, linkedInEditorial, linkedInResearch);
   registerIntelligenceRoutes(app, activityMemory);

@@ -30,8 +30,9 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# env files (can opt-in for committing if needed)
+# env files (per-app .env files are ignored; .env.example templates are trackable)
 .env*
+!**/.env.example
 
 # vercel
 .vercel
@@ -274,5 +275,4 @@ automation(linkedin)/pnpm-lock.yaml
 /apps/backend/.turbo
 /apps/frontend/.trae
 /apps/frontend/.turbo
-/apps/backend/.env
 /prompt.txt

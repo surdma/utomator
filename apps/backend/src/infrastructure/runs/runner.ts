@@ -50,6 +50,7 @@ export class Runner {
       accountId: string,
       platform: string,
     ) => Promise<void>,
+    private readonly resolveProfileDir?: (accountId: string) => Promise<string | undefined>,
   ) {
     for (const entry of this.archive.restore().reverse())
       this.history.set(entry.summary.id, entry.summary);
@@ -208,7 +209,11 @@ export class Runner {
       let outcome: RunState = 'failed';
       try {
         emit('status', 'Run queued for browser startup');
-        const page = await browser.open(input.platform, input.accountId);
+        const profileDir =
+          input.accountId && this.resolveProfileDir
+            ? await this.resolveProfileDir(input.accountId).catch(() => undefined)
+            : undefined;
+        const page = await browser.open(input.platform, input.accountId, profileDir);
         // A historical DB verification is not evidence of a still-valid browser
         // login. Check the actual account before executing any workflow stage.
         if (input.accountId && this.verifyOwnerSession) {

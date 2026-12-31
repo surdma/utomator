@@ -109,4 +109,48 @@ describe('browser-runtime HTTP routes', () => {
     await pool.closeAll();
     await app.close();
   });
+
+  test('POST /browser/profiles/:key/input accepts atomic batched events in strict order', async () => {
+    const received: unknown[] = [];
+    const app = Fastify();
+    const vault = new CredentialVault({ ownerId: 'local-owner', masterKey: randomBytes(32) });
+    const pool = new BrowserProfilePool({
+      maxActiveProfiles: 2,
+      vault,
+      launchProfile: async () => {
+        const base = createStubHandle();
+        return {
+          ...base,
+          async relay(ev) {
+            received.push(ev);
+          },
+          async relayBatch(events) {
+            received.push(...events);
+          },
+        };
+      },
+    });
+    registerBrowserRuntimeRoutes(app, pool, vault);
+
+    await app.inject({ method: 'POST', url: '/browser/profiles/user-batch/control' });
+    const res = await app.inject({
+      method: 'POST',
+      url: '/browser/profiles/user-batch/input',
+      payload: {
+        events: [
+          { kind: 'pointer', phase: 'down', x: 120, y: 240, button: 'left', buttons: 1 },
+          { kind: 'pointer', phase: 'up', x: 120, y: 240, button: 'left', buttons: 0 },
+        ],
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ ok: true });
+    expect(received).toEqual([
+      { kind: 'pointer', phase: 'down', x: 120, y: 240, button: 'left', buttons: 1 },
+      { kind: 'pointer', phase: 'up', x: 120, y: 240, button: 'left', buttons: 0 },
+    ]);
+
+    await pool.closeAll();
+    await app.close();
+  });
 });

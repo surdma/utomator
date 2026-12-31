@@ -1,0 +1,62 @@
+services:
+  frontend:
+    build:
+      context: .
+      dockerfile: apps/frontend/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ./apps/frontend/.env
+    environment:
+      NODE_ENV: production
+      UTOMATOR_PORT: "3101"
+    ports:
+      - "3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - utomator_public
+      - utomator_internal
+
+  backend:
+    build:
+      context: .
+      dockerfile: apps/backend/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ./apps/backend/.env
+    environment:
+      NODE_ENV: production
+      UTOMATOR_BIND_HOST: 0.0.0.0
+      UTOMATOR_PORT: "3101"
+      UTOMATOR_DOCKER_INTERNAL: "true"
+    depends_on:
+      engine:
+        condition: service_healthy
+    networks:
+      - utomator_internal
+      - utomator_public
+
+  engine:
+    build:
+      context: ./apps/engine
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    shm_size: "2gb"
+    env_file:
+      - ./apps/engine/.env
+    environment:
+      NODE_ENV: production
+      CHROME_BIN: /usr/bin/google-chrome-stable
+    # Loopback-only VNC port for connecting any VNC client via localhost or SSH tunnel.
+    # Consumes 0 RAM when ENABLE_VNC=false (toggle on demand via POST /vnc/start and /vnc/stop).
+    ports:
+      - "127.0.0.1:5900:5900"
+    networks:
+      - utomator_internal
+      - utomator_public
+
+networks:
+  utomator_internal:
+    internal: true
+  utomator_public:

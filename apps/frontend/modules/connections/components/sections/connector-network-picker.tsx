@@ -30,8 +30,8 @@ export default function ConnectorNetworkPicker({
           Select a network
         </h3>
       </div>
-      <div aria-label="Social networks" className="grid grid-cols-2 gap-2">
-        {(['linkedin', 'x'] as const).map((key) => {
+      <div aria-label="Social networks" className="grid grid-cols-3 gap-2">
+        {(['linkedin', 'x', 'instagram'] as const).map((key) => {
           const Icon = providerMeta[key].icon;
           return (
             <button

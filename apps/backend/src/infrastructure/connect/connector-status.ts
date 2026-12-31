@@ -45,15 +45,22 @@ export class ConnectorStatus {
       const verified = records[row.id];
       const unique =
         accountRows.socialAccounts.filter((item) => item.platform === row.platform).length === 1;
+      const hasProfileSession = Boolean(
+        verified?.profileKey &&
+          verified.platform === row.platform &&
+          verified.handle === row.handle &&
+          verified.profileUrl === row.profileUrl,
+      );
+      const browserBacked = browser || hasProfileSession;
       const connected =
         unique &&
-        browser &&
+        browserBacked &&
         verified?.platform === row.platform &&
         verified.handle === row.handle &&
         verified.profileUrl === row.profileUrl;
       return {
         ...row,
-        status: !browser
+        status: !browserBacked
           ? 'api-required'
           : sessions.has(row.id) && !sessions.get(row.id)?.currentPage?.isClosed?.()
             ? 'sign-in-open'
@@ -61,8 +68,8 @@ export class ConnectorStatus {
               ? 'connected'
               : 'disconnected',
         verifiedAt: connected ? verified.verifiedAt : null,
-        authentication: browser ? 'browser' : 'api-required',
-        interactiveSignIn: browser && process.env.HEADLESS !== 'true',
+        authentication: browserBacked ? 'browser' : 'api-required',
+        interactiveSignIn: browserBacked && process.env.HEADLESS !== 'true',
       };
     });
     const pendingRows: ConnectionStatus[] = [...pending].map(([id, entry]) => ({
@@ -108,8 +115,14 @@ export class ConnectorStatus {
       )
         throw Error('Selected connection does not match the workflow profile');
     }
+    const hasProfileSession = Boolean(
+      record?.profileKey &&
+        record.platform === row.platform &&
+        record.handle === row.handle &&
+        record.profileUrl === row.profileUrl,
+    );
     if (
-      !browserPlatform(row.platform) ||
+      (!browserPlatform(row.platform) && !hasProfileSession) ||
       !record ||
       record.handle !== row.handle ||
       record.platform !== row.platform ||
